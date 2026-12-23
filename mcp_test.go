@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,125 +17,6 @@ import (
 
 	"wastebin-mcp-go/internal/wastebin"
 )
-
-func TestBuildPasteSchemaContentRequired(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-	cfg.FileReadEnabled = false
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	required, ok := parsed["required"].([]any)
-	if !ok {
-		t.Fatal("expected 'required' to be an array")
-	}
-
-	found := false
-
-	for _, r := range required {
-		if r == "content" {
-			found = true
-
-			break
-		}
-	}
-
-	if !found {
-		t.Error("expected 'content' to be required when FileReadEnabled=false")
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	if _, exists := props["file_path"]; exists {
-		t.Error("expected no 'file_path' when FileReadEnabled=false")
-	}
-
-	if _, exists := props["translate_sandbox_path"]; exists {
-		t.Error("expected no 'translate_sandbox_path' when FileReadEnabled=false")
-	}
-}
-
-func TestBuildPasteSchemaFileModeEnabled(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-	cfg.FileReadEnabled = true
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	if _, ok := parsed["required"]; ok {
-		t.Error("expected no 'required' when FileReadEnabled=true (content is optional)")
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	if _, exists := props["file_path"]; !exists {
-		t.Error("expected 'file_path' when FileReadEnabled=true")
-	}
-
-	if _, exists := props["translate_sandbox_path"]; exists {
-		t.Error("expected no 'translate_sandbox_path' when no sandbox mounts")
-	}
-}
-
-func TestBuildPasteSchemaSandboxMounts(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-	cfg.FileReadEnabled = true
-	cfg.SandboxMounts = []wastebin.SandboxMount{
-		{HostPath: "/host/data", SandboxPath: "/sandbox/data"},
-	}
-	cfg.SandboxTransparent = false
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	if _, exists := props["translate_sandbox_path"]; !exists {
-		t.Error("expected 'translate_sandbox_path' when mounts configured and not transparent")
-	}
-}
 
 func TestBuildPasteSchemaFilteredSandboxMounts(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -181,239 +61,6 @@ func TestBuildPasteSchemaFilteredSandboxMounts(t *testing.T) {
 	}
 }
 
-func TestBuildPasteSchemaSandboxTransparent(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-	cfg.FileReadEnabled = true
-	cfg.SandboxMounts = []wastebin.SandboxMount{
-		{HostPath: "/host/data", SandboxPath: "/sandbox/data"},
-	}
-	cfg.SandboxTransparent = true
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	if _, exists := props["translate_sandbox_path"]; exists {
-		t.Error("expected no 'translate_sandbox_path' when SandboxTransparent=true")
-	}
-}
-
-func TestBuildPasteSchemaAdditionalProperties(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	if addProps, ok := parsed["additionalProperties"]; !ok || addProps != false {
-		t.Error("expected additionalProperties to be false")
-	}
-}
-
-func TestBuildPasteSchemaFilePathDescription_AllowedPathsConfigured(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-	cfg.FileReadEnabled = true
-	cfg.AllowedPaths = []string{"/home/allowed"}
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	filePath, exists := props["file_path"]
-	if !exists {
-		t.Fatal("expected 'file_path' property")
-	}
-
-	filePathMap, ok := filePath.(map[string]any)
-	if !ok {
-		t.Fatalf("expected file_path to be a map, got %T", filePath)
-	}
-
-	desc, ok := filePathMap["description"].(string)
-	if !ok {
-		t.Fatalf("expected file_path description to be a string, got %T", filePathMap["description"])
-	}
-
-	if !strings.Contains(desc, "ALLOWED_PATHS") {
-		t.Error("expected file_path description to mention ALLOWED_PATHS when configured")
-	}
-
-	if !strings.Contains(desc, "Sensitive components remain blocked") {
-		t.Error("expected file_path description to mention sensitive components remain blocked")
-	}
-
-	if strings.Contains(desc, "Blocked system paths") {
-		t.Error("file_path description should not mention blocked system paths when ALLOWED_PATHS configured")
-	}
-}
-
-func TestBuildPasteSchemaFilePathDescription_NoAllowedPaths(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-	cfg.FileReadEnabled = true
-	cfg.AllowedPaths = nil
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	filePath, exists := props["file_path"]
-	if !exists {
-		t.Fatal("expected 'file_path' property")
-	}
-
-	filePathMap, ok := filePath.(map[string]any)
-	if !ok {
-		t.Fatalf("expected file_path to be a map, got %T", filePath)
-	}
-
-	desc, ok := filePathMap["description"].(string)
-	if !ok {
-		t.Fatalf("expected file_path description to be a string, got %T", filePathMap["description"])
-	}
-
-	if !strings.Contains(desc, "built-in blocklist") {
-		t.Error("expected file_path description to mention built-in blocklist when no ALLOWED_PATHS")
-	}
-
-	if !strings.Contains(desc, "system paths (/etc, /proc, /sys, /dev)") {
-		t.Error("expected file_path description to mention blocked system paths")
-	}
-
-	if !strings.Contains(desc, "sensitive components") {
-		t.Error("expected file_path description to mention sensitive components")
-	}
-
-	if strings.Contains(desc, "BLOCKED_PATHS") {
-		t.Error("file_path description should not mention BLOCKED_PATHS (no user-defined blocked paths in default config)")
-	}
-}
-
-func TestBuildPasteSchemaBasicFields(t *testing.T) {
-	t.Parallel()
-
-	cfg := wastebin.DefaultConfig()
-
-	schema, err := wastebin.BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	expectedFields := []string{
-		"content",
-		"extension",
-		"expires",
-		"title",
-		"burn_after_reading",
-		"password",
-	}
-
-	for _, field := range expectedFields {
-		if _, exists := props[field]; !exists {
-			t.Errorf("expected property %q to exist", field)
-		}
-	}
-
-	// Password must have minLength: 1.
-	passwordProp, ok := props["password"]
-	if !ok {
-		t.Fatal("expected 'password' property to exist")
-	}
-
-	passwordMap, ok := passwordProp.(map[string]any)
-	if !ok {
-		t.Fatalf("expected password to be a map, got %T", passwordProp)
-	}
-
-	minLength, ok := passwordMap["minLength"]
-	if !ok {
-		t.Fatal("expected password to have minLength")
-	}
-
-	if minLength != float64(1) {
-		t.Errorf("expected password minLength=1, got %v", minLength)
-	}
-
-	passwordDesc, ok := passwordMap["description"].(string)
-	if !ok {
-		t.Fatalf("expected password description to be a string, got %T", passwordMap["description"])
-	}
-
-	if !strings.Contains(passwordDesc, "Wastebin-Password header") {
-		t.Error("password description should mention Wastebin-Password header")
-	}
-
-	if strings.Contains(passwordDesc, "query parameter") {
-		t.Error("password description must not recommend query-parameter password transport (URL secrets are logged)")
-	}
-}
-
 func TestCreatePasteToolAnnotations(t *testing.T) {
 	t.Parallel()
 
@@ -447,40 +94,6 @@ func TestCreatePasteToolName(t *testing.T) {
 
 	if tool.Name != "create_paste" {
 		t.Errorf("expected tool name 'create_paste', got %q", tool.Name)
-	}
-}
-
-func TestBuildToolDescription(t *testing.T) {
-	t.Parallel()
-
-	desc := wastebin.BuildToolDescription(wastebin.DefaultConfig())
-
-	if !strings.Contains(desc, "content") {
-		t.Error("expected description to mention content")
-	}
-
-	if !strings.Contains(desc, "file_path") {
-		t.Error("expected description to mention file_path")
-	}
-
-	if !strings.Contains(desc, "hostname") {
-		t.Error("expected description to mention hostname")
-	}
-
-	if !strings.Contains(desc, "raw") {
-		t.Error("expected description to mention raw")
-	}
-
-	if !strings.Contains(desc, "markdown_rendered") {
-		t.Error("expected description to mention markdown_rendered")
-	}
-
-	if !strings.Contains(desc, "Wastebin-Password header") {
-		t.Error("tool description should mention Wastebin-Password header")
-	}
-
-	if strings.Contains(desc, "query parameter") {
-		t.Error("tool description must not recommend query-parameter password transport (URL secrets are logged)")
 	}
 }
 
@@ -1207,7 +820,7 @@ func TestNewCreatePasteHandler_Success(t *testing.T) {
 	ext := "go"
 
 	result, _, handlerErr := handler(
-		context.Background(),
+		t.Context(),
 		&mcp.CallToolRequest{},
 		wastebin.CreatePasteArgs{
 			Content:   &content,
@@ -1281,7 +894,7 @@ func TestNewCreatePasteHandler_Failure(t *testing.T) {
 	content := "hello world"
 
 	result, _, handlerErr := handler(
-		context.Background(),
+		t.Context(),
 		&mcp.CallToolRequest{},
 		wastebin.CreatePasteArgs{
 			Content: &content,

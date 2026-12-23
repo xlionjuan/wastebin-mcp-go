@@ -6,12 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -584,7 +584,7 @@ func TestParseErrorDocRows_Behavior(t *testing.T) {
 				t.Fatalf("parseErrorDocRows() unexpected error: %v", err)
 			}
 
-			if !reflect.DeepEqual(rows, tc.want) {
+			if !maps.Equal(rows, tc.want) {
 				t.Errorf("parseErrorDocRows() = %v, want %v", rows, tc.want)
 			}
 		})

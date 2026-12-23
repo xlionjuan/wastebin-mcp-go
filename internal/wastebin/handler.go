@@ -347,8 +347,8 @@ func newHTTPClient() *http.Client {
 // details before the problem-and-guidance text; the URL is appended as a
 // ": <value>" suffix instead.
 func translateRequestError(err error) error {
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && isRedirectError(urlErr.Err) {
+	urlErr, ok := errors.AsType[*url.Error](err)
+	if ok && isRedirectError(urlErr.Err) {
 		return fmt.Errorf("%w: %s", urlErr.Err, urlErr.URL)
 	}
 

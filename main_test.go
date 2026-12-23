@@ -13,44 +13,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"go.uber.org/goleak"
 )
 
-// cliBinary holds the path to the pre-built CLI binary for subprocess tests.
-var cliBinary string
+var (
+	cliBuildOnce sync.Once
+	cliBinary    string
+	cliTmpDir    string
+	errCLIBuild  error
+)
 
 func TestMain(m *testing.M) {
-	// Build the CLI binary once for subprocess tests.
-	// go run . re-maps all non-zero exit codes to 1, which defeats exit-code
-	// testing. Building the binary gives us direct access to actual exit codes.
-	tmpDir, tmpDirErr := os.MkdirTemp("", "wastebin-mcp-go-test-*")
-	if tmpDirErr != nil {
-		fmt.Fprintf(os.Stderr, "failed to create temp dir: %v\n", tmpDirErr)
-		os.Exit(1)
-	}
-
-	binaryPath := filepath.Join(tmpDir, "wastebin-mcp-go")
-	//nolint:gosec // test build: binaryPath is a temp dir, not user-controlled
-	buildCmd := exec.CommandContext(
-		context.Background(),
-		"go", "build", "-o", binaryPath, ".",
-	)
-	// buildCmd.Dir defaults to the current working directory, which is the
-	// module root when running go test from the project root.
-	buildCmd.Stderr = os.Stderr
-	buildCmd.Stdout = os.Stdout
-
-	buildErr := buildCmd.Run()
-	if buildErr != nil {
-		fmt.Fprintf(os.Stderr, "failed to build CLI binary: %v\n", buildErr)
-		os.Exit(1)
-	}
-
-	cliBinary = binaryPath
-
-	// Run tests and check for goroutine leaks (replaces goleak.VerifyTestMain).
 	exitCode := m.Run()
 
 	leakErr := goleak.Find()
@@ -60,10 +36,61 @@ func TestMain(m *testing.M) {
 		exitCode = -1
 	}
 
-	//nolint:errcheck,gosec // best-effort cleanup of temp dir
-	os.RemoveAll(tmpDir)
+	if cliTmpDir != "" {
+		//nolint:errcheck,gosec // best-effort cleanup of temp dir
+		os.RemoveAll(cliTmpDir)
+	}
 
 	os.Exit(exitCode)
+}
+
+// cliBinaryPath lazily builds the CLI binary once for subprocess tests (or
+// reuses E2E_MCP_BINARY when provided). go run . re-maps all non-zero exit
+// codes to 1, which defeats exit-code testing.
+func cliBinaryPath(t *testing.T) string {
+	t.Helper()
+
+	cliBuildOnce.Do(func() {
+		if prebuilt := os.Getenv("E2E_MCP_BINARY"); prebuilt != "" {
+			cliBinary = prebuilt
+
+			return
+		}
+
+		//nolint:usetesting // shared temp dir is cleaned up in TestMain and must outlive the first caller
+		tmpDir, tmpDirErr := os.MkdirTemp("", "wastebin-mcp-go-test-*")
+		if tmpDirErr != nil {
+			errCLIBuild = fmt.Errorf("failed to create temp dir: %w", tmpDirErr)
+
+			return
+		}
+
+		cliTmpDir = tmpDir
+		binaryPath := filepath.Join(tmpDir, "wastebin-mcp-go")
+
+		//nolint:gosec // test build: binaryPath is a temp dir, not user-controlled
+		buildCmd := exec.CommandContext(
+			context.Background(),
+			"go", "build", "-o", binaryPath, ".",
+		)
+		buildCmd.Stderr = os.Stderr
+		buildCmd.Stdout = os.Stdout
+
+		buildErr := buildCmd.Run()
+		if buildErr != nil {
+			errCLIBuild = fmt.Errorf("failed to build CLI binary: %w", buildErr)
+
+			return
+		}
+
+		cliBinary = binaryPath
+	})
+
+	if errCLIBuild != nil {
+		t.Fatalf("%v", errCLIBuild)
+	}
+
+	return cliBinary
 }
 
 // runCLIBinary runs the pre-built CLI binary as a subprocess with the given
@@ -72,7 +99,7 @@ func runCLIBinary(t *testing.T, args []string, extraEnv ...string) (string, stri
 	t.Helper()
 
 	//nolint:gosec // test helper: args come from test code, not user input
-	cmd := exec.CommandContext(context.Background(), cliBinary, args...)
+	cmd := exec.CommandContext(t.Context(), cliBinaryPath(t), args...)
 
 	var outb, errb bytes.Buffer
 
@@ -85,20 +112,23 @@ func runCLIBinary(t *testing.T, args []string, extraEnv ...string) (string, stri
 
 	runErr := cmd.Run()
 
-	var exitErr *exec.ExitError
-
-	switch {
-	case errors.As(runErr, &exitErr):
+	if exitErr, ok := errors.AsType[*exec.ExitError](runErr); ok {
 		return outb.String(), errb.String(), exitErr.ExitCode()
-	case runErr != nil:
-		return outb.String(), errb.String(), -1
-	default:
-		return outb.String(), errb.String(), 0
 	}
+
+	if runErr != nil {
+		return outb.String(), errb.String(), -1
+	}
+
+	return outb.String(), errb.String(), 0
 }
 
 // TestCLI_Help verifies that --help exits 0 and prints usage to stdout.
 func TestCLI_Help(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping subprocess test in short mode")
+	}
+
 	t.Parallel()
 
 	stdout, stderr, exitCode := runCLIBinary(t, []string{"--help"})
@@ -123,6 +153,10 @@ func TestCLI_Help(t *testing.T) {
 // TestCLI_Version verifies that --version exits 0 and prints version info to
 // stdout.
 func TestCLI_Version(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping subprocess test in short mode")
+	}
+
 	t.Parallel()
 
 	stdout, stderr, exitCode := runCLIBinary(t, []string{"--version"})
@@ -151,6 +185,10 @@ func TestCLI_Version(t *testing.T) {
 // TestCLI_NoArgsNoEnv verifies that MCP mode without required env vars
 // (WASTEBIN_SERVER_URL) exits 2 and prints an error to stderr.
 func TestCLI_NoArgsNoEnv(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping subprocess test in short mode")
+	}
+
 	t.Parallel()
 
 	// Ensure WASTEBIN_SERVER_URL is cleared in the subprocess environment,
@@ -402,15 +440,6 @@ func TestRunCLI_NoArgsInvalidStdin(t *testing.T) {
 	}
 }
 
-func TestParseCreateFlags_InvalidFlag(t *testing.T) {
-	t.Parallel()
-
-	_, err := parseCreateFlags([]string{"--unknown-flag"})
-	if err == nil {
-		t.Fatal("expected error for unknown flag")
-	}
-}
-
 func TestRunCreateCommand_InvalidFlag(t *testing.T) {
 	t.Parallel()
 
@@ -479,23 +508,6 @@ func TestRunCreateCommand_PositionalArgs(t *testing.T) {
 	}
 }
 
-func TestRunCreateCommand_WithTestServerContent(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		//nolint:errcheck,gosec // test helper
-		w.Write([]byte(`{"path":"/XYZ"}`))
-	}))
-	defer ts.Close()
-
-	t.Setenv("WASTEBIN_SERVER_URL", ts.URL)
-
-	err := runCreateCommand([]string{"--content", "hello from test"}, io.Discard)
-	if err != nil {
-		t.Fatalf("runCreateCommand failed: %v", err)
-	}
-}
-
 func TestRunCreateCommand_WithTestServerDebug(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -517,10 +529,11 @@ func TestParseCreateFlags(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name    string
-		args    []string
-		want    func(t *testing.T, flags *CLIFlags)
-		wantErr error
+		name       string
+		args       []string
+		want       func(t *testing.T, flags *CLIFlags)
+		wantErr    error
+		wantAnyErr bool
 	}{
 		{
 			name: "help flag",
@@ -605,6 +618,11 @@ func TestParseCreateFlags(t *testing.T) {
 			args:    []string{"--content", "hello", "trailing"},
 			wantErr: errUnexpectedArgs,
 		},
+		{
+			name:       "unknown flag rejected",
+			args:       []string{"--unknown-flag"},
+			wantAnyErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -613,12 +631,12 @@ func TestParseCreateFlags(t *testing.T) {
 
 			flags, err := parseCreateFlags(tt.args)
 
-			if tt.wantErr != nil {
+			if tt.wantErr != nil || tt.wantAnyErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
 				}
 
-				if !errors.Is(err, tt.wantErr) {
+				if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
 					t.Errorf("expected error %v, got %v", tt.wantErr, err)
 				}
 

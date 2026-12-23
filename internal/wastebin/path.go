@@ -1,7 +1,8 @@
 package wastebin
 
 import (
-	"os"
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -97,21 +98,6 @@ func matchBuiltinPrefix(cleaned string) (string, bool) {
 	}
 
 	return "", false
-}
-
-// isBuiltinBlocked checks the resolved path against the built-in blocklist.
-// It checks both absolute path prefixes (Stage 3a) and path components (Stage 3b).
-// Returns (reason, true) if blocked, ("", false) if not blocked.
-func isBuiltinBlocked(resolvedPath string) (string, bool) {
-	cleaned := filepath.Clean(resolvedPath)
-
-	// Stage 3a: Absolute path prefix match.
-	if prefix, blocked := matchBuiltinPrefix(cleaned); blocked {
-		return prefix, true
-	}
-
-	// Stage 3b: Path component match.
-	return hasComponentBlockedIn(cleaned, builtinBlockedComponents)
 }
 
 // isUserBlockedLexical checks the absolute, cleaned request path against
@@ -228,11 +214,11 @@ func validateFilePath(rawPath string, cfg *Config) (resolvedPath string, err err
 			return "", errFilePathCannotBeUsed
 		}
 
-		if os.IsNotExist(err) {
+		if errors.Is(err, fs.ErrNotExist) {
 			return "", newPathNotFoundError(err)
 		}
 
-		if os.IsPermission(err) {
+		if errors.Is(err, fs.ErrPermission) {
 			return "", newPathPermissionError(err)
 		}
 

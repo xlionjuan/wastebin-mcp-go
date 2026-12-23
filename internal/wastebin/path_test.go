@@ -125,55 +125,6 @@ func TestIsAllowedPath(t *testing.T) {
 }
 
 // ──────────────────────────────────────────────
-// isBuiltinBlocked tests
-// ──────────────────────────────────────────────
-
-func TestIsBuiltinBlocked(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		path        string
-		wantBlocked bool
-		wantReason  string
-	}{
-		{name: "/etc prefix", path: "/etc/passwd", wantBlocked: true, wantReason: "/etc"},
-		{name: "/proc prefix", path: "/proc/cpuinfo", wantBlocked: true, wantReason: "/proc"},
-		{name: ".ssh component", path: "/home/user/.ssh/id_rsa", wantBlocked: true, wantReason: ".ssh"},
-		{name: ".gnupg component", path: "/home/user/.gnupg/pubring.kbx", wantBlocked: true, wantReason: ".gnupg"},
-		{name: "/tmp not blocked", path: "/tmp/foo", wantBlocked: false, wantReason: ""},
-		{name: "home documents not blocked", path: "/home/user/documents", wantBlocked: false, wantReason: ""},
-		{name: "exact /etc prefix", path: "/etc", wantBlocked: true, wantReason: "/etc"},
-		{name: "case sensitive", path: "/ETC", wantBlocked: false, wantReason: ""},
-		{name: "multiple levels", path: "/sys/devices/virtual", wantBlocked: true, wantReason: "/sys"},
-		{name: "/dev prefix", path: "/dev/null", wantBlocked: true, wantReason: "/dev"},
-		{name: ".ssh on blocked prefix", path: "/etc/.ssh", wantBlocked: true, wantReason: "/etc"},
-		{name: ".ssh at root", path: "/.ssh/authorized_keys", wantBlocked: true, wantReason: ".ssh"},
-		{name: ".ssh at end", path: "/home/user/.ssh", wantBlocked: true, wantReason: ".ssh"},
-		{name: ".gnupg mid-path", path: "/data/backup/.gnupg/keys/pubring.kbx", wantBlocked: true, wantReason: ".gnupg"},
-		{name: ".aws component", path: "/home/user/.aws/credentials", wantBlocked: true, wantReason: ".aws"},
-		{name: ".kube component", path: "/home/user/.kube/config", wantBlocked: true, wantReason: ".kube"},
-		{name: ".docker component", path: "/home/user/.docker/config.json", wantBlocked: true, wantReason: ".docker"},
-		{name: ".git component", path: "/home/user/project/.git/config", wantBlocked: true, wantReason: ".git"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			reason, blocked := isBuiltinBlocked(tt.path)
-			if blocked != tt.wantBlocked {
-				t.Errorf("isBuiltinBlocked(%q) blocked=%v, want blocked=%v", tt.path, blocked, tt.wantBlocked)
-			}
-
-			if tt.wantBlocked && reason != tt.wantReason {
-				t.Errorf("isBuiltinBlocked(%q) reason=%q, want reason=%q", tt.path, reason, tt.wantReason)
-			}
-		})
-	}
-}
-
-// ──────────────────────────────────────────────
 // isUserBlocked tests
 // ──────────────────────────────────────────────
 
@@ -750,52 +701,31 @@ func TestValidateFilePath_AllowedPathBlockedByUserBlocklist(t *testing.T) {
 // isContainedPath tests
 // ──────────────────────────────────────────────
 
-func TestIsContainedPath_DotVaultDescendant(t *testing.T) {
+func TestIsContainedPath(t *testing.T) {
 	t.Parallel()
 
-	// ..vault starts with ".." but is a legitimate name, not traversal.
-	if !isContainedPath("/tmp/blocked", "/tmp/blocked/..vault/file.txt") {
-		t.Error("expected ..vault descendant to be contained")
+	tests := []struct {
+		name   string
+		base   string
+		target string
+		want   bool
+	}{
+		{name: "..vault descendant", base: "/tmp/blocked", target: "/tmp/blocked/..vault/file.txt", want: true},
+		{name: "actual traversal", base: "/tmp/blocked", target: "/tmp/blocked/../etc", want: false},
+		{name: "exact match", base: "/tmp/foo", target: "/tmp/foo", want: true},
+		{name: "parent dir only", base: "/tmp/foo", target: "/tmp", want: false},
+		{name: "unrelated", base: "/tmp/foo", target: "/var/log", want: false},
+		{name: "..vault dir itself", base: "/tmp", target: "/tmp/..vault", want: true},
 	}
-}
 
-func TestIsContainedPath_ActualTraversal(t *testing.T) {
-	t.Parallel()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if isContainedPath("/tmp/blocked", "/tmp/blocked/../etc") {
-		t.Error("expected actual traversal to NOT be contained")
-	}
-}
-
-func TestIsContainedPath_ExactMatch(t *testing.T) {
-	t.Parallel()
-
-	if !isContainedPath("/tmp/foo", "/tmp/foo") {
-		t.Error("expected exact match to be contained")
-	}
-}
-
-func TestIsContainedPath_ParentDirOnly(t *testing.T) {
-	t.Parallel()
-
-	if isContainedPath("/tmp/foo", "/tmp") {
-		t.Error("expected parent dir to NOT be contained")
-	}
-}
-
-func TestIsContainedPath_Unrelated(t *testing.T) {
-	t.Parallel()
-
-	if isContainedPath("/tmp/foo", "/var/log") {
-		t.Error("expected unrelated path to NOT be contained")
-	}
-}
-
-func TestIsContainedPath_DotVaultDirItself(t *testing.T) {
-	t.Parallel()
-
-	if !isContainedPath("/tmp", "/tmp/..vault") {
-		t.Error("expected ..vault dir itself to be contained")
+			if got := isContainedPath(tt.base, tt.target); got != tt.want {
+				t.Errorf("isContainedPath(%q, %q) = %v, want %v", tt.base, tt.target, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -854,143 +784,77 @@ func TestValidateFilePath_SymlinkEscapeFromAllowed(t *testing.T) {
 }
 
 // ──────────────────────────────────────────────
-// hasComponentBlocked tests
+// hasComponentBlocked / hasComponentBlockedIn tests
 // ──────────────────────────────────────────────
 
-func TestHasComponentBlocked_DotSsh(t *testing.T) {
+func TestHasComponentBlocked(t *testing.T) {
 	t.Parallel()
 
-	reason, blocked := hasComponentBlocked("/home/user/.ssh/id_rsa")
-	if !blocked {
-		t.Fatal("expected .ssh to be detected in raw path")
+	// hasComponentBlocked always flags sensitive components regardless of
+	// DisableBuiltinBlocklist; the config check happens in the caller.
+	tests := []struct {
+		name        string
+		path        string
+		wantReason  string
+		wantBlocked bool
+	}{
+		{name: ".ssh component", path: "/home/user/.ssh/id_rsa", wantReason: ".ssh", wantBlocked: true},
+		{name: ".ssh at root", path: "/.ssh/authorized_keys", wantReason: ".ssh", wantBlocked: true},
+		{name: ".ssh at end", path: "/home/user/.ssh", wantReason: ".ssh", wantBlocked: true},
+		{name: ".git component", path: "/home/user/project/.git/config", wantReason: ".git", wantBlocked: true},
+		{name: ".aws component", path: "/home/user/.aws/credentials", wantReason: ".aws", wantBlocked: true},
+		{name: ".kube component", path: "/home/user/.kube/config", wantReason: ".kube", wantBlocked: true},
+		{name: ".docker component", path: "/home/user/.docker/config.json", wantReason: ".docker", wantBlocked: true},
+		{name: ".gnupg component", path: "/home/user/.gnupg/pubring.kbx", wantReason: ".gnupg", wantBlocked: true},
+		{name: ".gnupg mid-path", path: "/data/backup/.gnupg/keys/pubring.kbx", wantReason: ".gnupg", wantBlocked: true},
+		{name: "windows backslashes", path: `C:\Users\foo\.ssh\id_rsa`, wantReason: ".ssh", wantBlocked: true},
+		{name: "mixed slashes", path: `foo\bar/.ssh/key`, wantReason: ".ssh", wantBlocked: true},
+		{name: "clean path", path: "/home/user/documents/report.txt", wantBlocked: false},
+		{name: "/tmp not blocked", path: "/tmp/foo", wantBlocked: false},
+		{name: "empty string", path: "", wantBlocked: false},
 	}
 
-	if reason != ".ssh" {
-		t.Errorf("expected reason %q, got %q", ".ssh", reason)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			reason, blocked := hasComponentBlocked(tt.path)
+			if blocked != tt.wantBlocked || reason != tt.wantReason {
+				t.Errorf(
+					"hasComponentBlocked(%q) = (%q, %v), want (%q, %v)",
+					tt.path, reason, blocked, tt.wantReason, tt.wantBlocked,
+				)
+			}
+		})
 	}
 }
 
-func TestHasComponentBlocked_DotGit(t *testing.T) {
+func TestHasComponentBlockedIn(t *testing.T) {
 	t.Parallel()
 
-	reason, blocked := hasComponentBlocked("/home/user/project/.git/config")
-	if !blocked {
-		t.Fatal("expected .git to be detected in raw path")
+	tests := []struct {
+		name        string
+		path        string
+		wantReason  string
+		wantBlocked bool
+	}{
+		{name: ".ssh on /etc", path: "/etc/.ssh", wantReason: ".ssh", wantBlocked: true},
+		{name: ".aws component", path: "/home/user/.aws/credentials", wantReason: ".aws", wantBlocked: true},
+		{name: "clean path", path: "/home/user/documents/report.txt", wantBlocked: false},
 	}
 
-	if reason != ".git" {
-		t.Errorf("expected reason %q, got %q", ".git", reason)
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-func TestHasComponentBlocked_DotAws(t *testing.T) {
-	t.Parallel()
-
-	reason, blocked := hasComponentBlocked("/home/user/.aws/credentials")
-	if !blocked {
-		t.Fatal("expected .aws to be detected in raw path")
-	}
-
-	if reason != ".aws" {
-		t.Errorf("expected reason %q, got %q", ".aws", reason)
-	}
-}
-
-func TestHasComponentBlocked_DotKube(t *testing.T) {
-	t.Parallel()
-
-	reason, blocked := hasComponentBlocked("/home/user/.kube/config")
-	if !blocked {
-		t.Fatal("expected .kube to be detected in raw path")
-	}
-
-	if reason != ".kube" {
-		t.Errorf("expected reason %q, got %q", ".kube", reason)
-	}
-}
-
-func TestHasComponentBlocked_DotDocker(t *testing.T) {
-	t.Parallel()
-
-	reason, blocked := hasComponentBlocked("/home/user/.docker/config.json")
-	if !blocked {
-		t.Fatal("expected .docker to be detected in raw path")
-	}
-
-	if reason != ".docker" {
-		t.Errorf("expected reason %q, got %q", ".docker", reason)
-	}
-}
-
-func TestHasComponentBlocked_DotGnupg(t *testing.T) {
-	t.Parallel()
-
-	reason, blocked := hasComponentBlocked("/home/user/.gnupg/pubring.kbx")
-	if !blocked {
-		t.Fatal("expected .gnupg to be detected in raw path")
-	}
-
-	if reason != ".gnupg" {
-		t.Errorf("expected reason %q, got %q", ".gnupg", reason)
-	}
-}
-
-func TestHasComponentBlocked_CleanPath(t *testing.T) {
-	t.Parallel()
-
-	_, blocked := hasComponentBlocked("/home/user/documents/report.txt")
-	if blocked {
-		t.Error("expected clean path not to be blocked")
-	}
-}
-
-func TestHasComponentBlocked_EmptyString(t *testing.T) {
-	t.Parallel()
-
-	_, blocked := hasComponentBlocked("")
-	if blocked {
-		t.Error("expected empty path not to be blocked")
-	}
-}
-
-func TestHasComponentBlocked_DisableBuiltinBlocklist(t *testing.T) {
-	t.Parallel()
-
-	// hasComponentBlocked doesn't check the config, so it always flags.
-	// The config check happens in the caller (validateFilePath/readFileContent).
-	reason, blocked := hasComponentBlocked("/home/user/.ssh/id_rsa")
-	if !blocked {
-		t.Fatal("expected hasComponentBlocked to detect .ssh regardless of config")
-	}
-
-	if reason != ".ssh" {
-		t.Errorf("expected reason %q, got %q", ".ssh", reason)
-	}
-}
-
-func TestHasComponentBlocked_WindowsBackslashes(t *testing.T) {
-	t.Parallel()
-
-	reason, blocked := hasComponentBlocked(`C:\Users\foo\.ssh\id_rsa`)
-	if !blocked {
-		t.Fatal("expected .ssh to be detected in Windows path")
-	}
-
-	if reason != ".ssh" {
-		t.Errorf("expected reason %q, got %q", ".ssh", reason)
-	}
-}
-
-func TestHasComponentBlocked_MixedSlashes(t *testing.T) {
-	t.Parallel()
-
-	reason, blocked := hasComponentBlocked("foo\\bar/.ssh/key")
-	if !blocked {
-		t.Fatal("expected .ssh to be detected in mixed-slash path")
-	}
-
-	if reason != ".ssh" {
-		t.Errorf("expected reason %q, got %q", ".ssh", reason)
+			reason, blocked := hasComponentBlockedIn(tt.path, builtinBlockedComponents)
+			if blocked != tt.wantBlocked || reason != tt.wantReason {
+				t.Errorf(
+					"hasComponentBlockedIn(%q) = (%q, %v), want (%q, %v)",
+					tt.path, reason, blocked, tt.wantReason, tt.wantBlocked,
+				)
+			}
+		})
 	}
 }
 
@@ -1009,9 +873,15 @@ func TestMatchBuiltinPrefix(t *testing.T) {
 	}{
 		{name: "exact /etc", path: "/etc", wantPrefix: "/etc", wantBlocked: true},
 		{name: "under /etc", path: "/etc/passwd", wantPrefix: "/etc", wantBlocked: true},
-		{name: "under /proc", path: "/proc/self/environ", wantPrefix: "/proc", wantBlocked: true},
+		{name: "under /proc", path: "/proc/cpuinfo", wantPrefix: "/proc", wantBlocked: true},
+		{name: "under /proc deep", path: "/proc/self/environ", wantPrefix: "/proc", wantBlocked: true},
+		{name: "under /sys", path: "/sys/devices/virtual", wantPrefix: "/sys", wantBlocked: true},
+		{name: "under /dev", path: "/dev/null", wantPrefix: "/dev", wantBlocked: true},
+		{name: ".ssh under /etc", path: "/etc/.ssh", wantPrefix: "/etc", wantBlocked: true},
+		{name: "case sensitive", path: "/ETC", wantPrefix: "", wantBlocked: false},
 		{name: "prefix lookalike", path: "/etcfoo/bar", wantPrefix: "", wantBlocked: false},
 		{name: "component only", path: "/.ssh/authorized_keys", wantPrefix: "", wantBlocked: false},
+		{name: "tmp not blocked", path: "/tmp/foo", wantPrefix: "", wantBlocked: false},
 		{name: "clean path", path: "/home/user/documents/report.txt", wantPrefix: "", wantBlocked: false},
 	}
 
@@ -1065,117 +935,28 @@ func symlinkSensitiveComponent(t *testing.T, sensitiveName string) string {
 	return filepath.Join(symlinkPath, "test.txt")
 }
 
-func TestValidateFilePath_SymlinkedDotSsh_NoAllowed(t *testing.T) {
+func TestValidateFilePath_SymlinkedSensitiveComponent_NoAllowed(t *testing.T) {
 	t.Parallel()
 
-	path := symlinkSensitiveComponent(t, ".ssh")
+	for _, component := range []string{".ssh", ".git", ".aws", ".kube", ".docker", ".gnupg"} {
+		t.Run(component, func(t *testing.T) {
+			t.Parallel()
 
-	cfg := &Config{
-		BlockedPaths: DefaultConfig().BlockedPaths,
-	}
+			path := symlinkSensitiveComponent(t, component)
 
-	_, err := validateFilePath(path, cfg)
-	if err == nil {
-		t.Fatal("expected error for symlinked .ssh, got nil")
-	}
+			cfg := &Config{
+				BlockedPaths: DefaultConfig().BlockedPaths,
+			}
 
-	if !errors.Is(err, errBuiltinBlockedComponent) {
-		t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
-	}
-}
+			_, err := validateFilePath(path, cfg)
+			if err == nil {
+				t.Fatalf("expected error for symlinked %s, got nil", component)
+			}
 
-func TestValidateFilePath_SymlinkedDotGit_NoAllowed(t *testing.T) {
-	t.Parallel()
-
-	path := symlinkSensitiveComponent(t, ".git")
-
-	cfg := &Config{
-		BlockedPaths: DefaultConfig().BlockedPaths,
-	}
-
-	_, err := validateFilePath(path, cfg)
-	if err == nil {
-		t.Fatal("expected error for symlinked .git, got nil")
-	}
-
-	if !errors.Is(err, errBuiltinBlockedComponent) {
-		t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
-	}
-}
-
-func TestValidateFilePath_SymlinkedDotAws_NoAllowed(t *testing.T) {
-	t.Parallel()
-
-	path := symlinkSensitiveComponent(t, ".aws")
-
-	cfg := &Config{
-		BlockedPaths: DefaultConfig().BlockedPaths,
-	}
-
-	_, err := validateFilePath(path, cfg)
-	if err == nil {
-		t.Fatal("expected error for symlinked .aws, got nil")
-	}
-
-	if !errors.Is(err, errBuiltinBlockedComponent) {
-		t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
-	}
-}
-
-func TestValidateFilePath_SymlinkedDotKube_NoAllowed(t *testing.T) {
-	t.Parallel()
-
-	path := symlinkSensitiveComponent(t, ".kube")
-
-	cfg := &Config{
-		BlockedPaths: DefaultConfig().BlockedPaths,
-	}
-
-	_, err := validateFilePath(path, cfg)
-	if err == nil {
-		t.Fatal("expected error for symlinked .kube, got nil")
-	}
-
-	if !errors.Is(err, errBuiltinBlockedComponent) {
-		t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
-	}
-}
-
-func TestValidateFilePath_SymlinkedDotDocker_NoAllowed(t *testing.T) {
-	t.Parallel()
-
-	path := symlinkSensitiveComponent(t, ".docker")
-
-	cfg := &Config{
-		BlockedPaths: DefaultConfig().BlockedPaths,
-	}
-
-	_, err := validateFilePath(path, cfg)
-	if err == nil {
-		t.Fatal("expected error for symlinked .docker, got nil")
-	}
-
-	if !errors.Is(err, errBuiltinBlockedComponent) {
-		t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
-	}
-}
-
-func TestValidateFilePath_SymlinkedDotGnupg_NoAllowed(t *testing.T) {
-	t.Parallel()
-
-	path := symlinkSensitiveComponent(t, ".gnupg")
-
-	cfg := &Config{
-		BlockedPaths: DefaultConfig().BlockedPaths,
-	}
-
-	_, err := validateFilePath(path, cfg)
-	if err == nil {
-		t.Fatal("expected error for symlinked .gnupg, got nil")
-	}
-
-	if !errors.Is(err, errBuiltinBlockedComponent) {
-		t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
+			if !errors.Is(err, errBuiltinBlockedComponent) {
+				t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
+			}
+		})
 	}
 }
 
@@ -1465,59 +1246,56 @@ func TestValidateFilePath_PermissionDenied(t *testing.T) {
 // isUserBlockedLexical tests
 // ──────────────────────────────────────────────
 
-func TestIsUserBlockedLexical_EmptyBlocklist(t *testing.T) {
+func TestIsUserBlockedLexical(t *testing.T) {
 	t.Parallel()
 
-	_, blocked := isUserBlockedLexical("/tmp/foo", nil)
-	if blocked {
-		t.Error("expected not blocked with empty blocklist")
-	}
-}
-
-func TestIsUserBlockedLexical_ExactMatch(t *testing.T) {
-	t.Parallel()
-
-	entries := []blockedPathEntry{
-		{Lexical: "/blocked", Resolved: "/blocked"},
-	}
-
-	matched, blocked := isUserBlockedLexical("/blocked", entries)
-	if !blocked {
-		t.Fatal("expected exact lexical match")
-	}
-
-	if matched != "/blocked" {
-		t.Errorf("expected matched %q, got %q", "/blocked", matched)
-	}
-}
-
-func TestIsUserBlockedLexical_Descendant(t *testing.T) {
-	t.Parallel()
-
-	entries := []blockedPathEntry{
-		{Lexical: "/blocked", Resolved: "/canonical"},
-	}
-
-	matched, blocked := isUserBlockedLexical("/blocked/some/file.txt", entries)
-	if !blocked {
-		t.Fatal("expected descendant lexical match")
-	}
-
-	if matched != "/blocked" {
-		t.Errorf("expected matched %q, got %q", "/blocked", matched)
-	}
-}
-
-func TestIsUserBlockedLexical_NoMatch(t *testing.T) {
-	t.Parallel()
-
-	entries := []blockedPathEntry{
-		{Lexical: "/blocked", Resolved: "/canonical"},
+	tests := []struct {
+		name        string
+		path        string
+		entries     []blockedPathEntry
+		wantMatch   string
+		wantBlocked bool
+	}{
+		{
+			name:        "empty blocklist",
+			path:        "/tmp/foo",
+			entries:     nil,
+			wantBlocked: false,
+		},
+		{
+			name:        "exact match",
+			path:        "/blocked",
+			entries:     []blockedPathEntry{{Lexical: "/blocked", Resolved: "/blocked"}},
+			wantMatch:   "/blocked",
+			wantBlocked: true,
+		},
+		{
+			name:        "descendant",
+			path:        "/blocked/some/file.txt",
+			entries:     []blockedPathEntry{{Lexical: "/blocked", Resolved: "/canonical"}},
+			wantMatch:   "/blocked",
+			wantBlocked: true,
+		},
+		{
+			name:        "no match",
+			path:        "/other/path",
+			entries:     []blockedPathEntry{{Lexical: "/blocked", Resolved: "/canonical"}},
+			wantBlocked: false,
+		},
 	}
 
-	_, blocked := isUserBlockedLexical("/other/path", entries)
-	if blocked {
-		t.Error("expected no match for unrelated path")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			matched, blocked := isUserBlockedLexical(tt.path, tt.entries)
+			if blocked != tt.wantBlocked || matched != tt.wantMatch {
+				t.Errorf(
+					"isUserBlockedLexical(%q) = (%q, %v), want (%q, %v)",
+					tt.path, matched, blocked, tt.wantMatch, tt.wantBlocked,
+				)
+			}
+		})
 	}
 }
 
