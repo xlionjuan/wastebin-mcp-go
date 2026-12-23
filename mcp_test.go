@@ -763,8 +763,9 @@ func TestMCPFirstMessageMaxBytes(t *testing.T) {
 }
 
 // TestMCPFirstMessageMaxBytes_SafeConversionBoundary pins the largest accepted
-// configuration: the derived bound must be exactly the content size plus the
-// envelope allowance, with no overflow on the int conversion or the addition.
+// configuration: the derived bound is capped at mcp.DefaultMaxLineLength
+// (16 MiB) to match the SDK's stdio transport frame cap, with no overflow on
+// the int conversion or the addition.
 func TestMCPFirstMessageMaxBytes_SafeConversionBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -776,12 +777,8 @@ func TestMCPFirstMessageMaxBytes_SafeConversionBoundary(t *testing.T) {
 		t.Fatalf("mcpFirstMessageMaxBytes(limit) failed: %v", err)
 	}
 
-	if want := int(wastebin.MaxContentSizeLimit) + mcpFirstMessageEnvelopeAllowance; got != want {
-		t.Errorf("mcpFirstMessageMaxBytes(limit) = %d, want %d", got, want)
-	}
-
-	if got <= 0 {
-		t.Errorf("expected a positive bound, got %d", got)
+	if got != mcp.DefaultMaxLineLength {
+		t.Errorf("mcpFirstMessageMaxBytes(limit) = %d, want %d", got, mcp.DefaultMaxLineLength)
 	}
 }
 
@@ -978,8 +975,8 @@ func TestPrepareMCPStdin_LargeNonOverflowingConfig(t *testing.T) {
 		t.Fatalf("mcpFirstMessageMaxBytes(limit) failed: %v", err)
 	}
 
-	if maxBytes != int(wastebin.MaxContentSizeLimit)+mcpFirstMessageEnvelopeAllowance {
-		t.Fatalf("unexpected bound %d", maxBytes)
+	if maxBytes != mcp.DefaultMaxLineLength {
+		t.Fatalf("unexpected bound %d, want %d", maxBytes, mcp.DefaultMaxLineLength)
 	}
 
 	input := `{"jsonrpc":"2.0","method":"initialize"}` + "\n"

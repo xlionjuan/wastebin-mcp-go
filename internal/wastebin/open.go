@@ -1,6 +1,7 @@
 package wastebin
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,8 +37,7 @@ func openFileResolved(resolvedPath string, allowedPaths []string) (*os.File, err
 // openat(2) with O_NOFOLLOW.  This guarantees that no component — including
 // the root path's parents — can be a symlink at open time.
 func openFileFromRoot(resolvedPath string, allowedPaths []string) (*os.File, error) {
-	_, _, ok := findAllowedRoot(resolvedPath, allowedPaths)
-	if !ok {
+	if !isAllowedPath(resolvedPath, allowedPaths) {
 		return nil, errPathNotAllowed
 	}
 
@@ -56,38 +56,13 @@ func openFileFromRoot(resolvedPath string, allowedPaths []string) (*os.File, err
 	return openRelNoFollow(root, relFromRoot)
 }
 
-// findAllowedRoot finds the first allowed path that contains resolvedPath and
-// returns that root along with the relative path from it.  Both inputs and
-// outputs are cleaned, absolute paths.
-func findAllowedRoot(resolvedPath string, allowedPaths []string) (string, string, bool) {
-	cleaned := filepath.Clean(resolvedPath)
-	for _, allowed := range allowedPaths {
-		cleanAllowed := filepath.Clean(allowed)
-		if isContainedPath(cleanAllowed, cleaned) {
-			rel, err := filepath.Rel(cleanAllowed, cleaned)
-			if err != nil {
-				return "", "", false
-			}
-
-			return cleanAllowed, rel, true
-		}
-	}
-
-	return "", "", false
-}
-
 // openRelNoFollow walks every component of relPath from the directory fd dir
 // using openat(2) with O_RDONLY|O_NOFOLLOW|O_CLOEXEC.  Intermediate components
-// are verified to be directories; the final component is returned as an
-// *os.File after being verified as a regular file.  If any component is a
-// symlink (or is replaced by one concurrently) the call fails with ELOOP
-// instead of following it.
-//
-// The final component is opened with O_NONBLOCK so that FIFO file paths
-// (which block on O_RDONLY until a writer appears) fail immediately and are
-// rejected before any read can begin.
-//
-//nolint:gocognit // openat walk with per-component validation and careful fd unwind
+// are opened with O_DIRECTORY so non-directories (including FIFOs) fail
+// atomically with ENOTDIR without blocking; the final component is opened with
+// O_NONBLOCK and verified to be a regular file before being returned as an
+// *os.File.  If any component is a symlink (or is replaced by one concurrently)
+// the call fails with ELOOP instead of following it.
 func openRelNoFollow(dir *os.File, relPath string) (*os.File, error) {
 	parts := splitPath(relPath)
 	if len(parts) == 0 {
@@ -97,53 +72,33 @@ func openRelNoFollow(dir *os.File, relPath string) (*os.File, error) {
 	firstFd := int(dir.Fd())
 	parentFd := firstFd
 
+	defer func() {
+		if parentFd != firstFd {
+			_ = unix.Close(parentFd) //nolint:errcheck // Best-effort close on unwind
+		}
+	}()
+
 	for i, part := range parts {
 		isLast := i == len(parts)-1
 		flags := unix.O_RDONLY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 
 		if isLast {
 			flags |= unix.O_NONBLOCK
+		} else {
+			flags |= unix.O_DIRECTORY
 		}
 
 		fd, err := unix.Openat(parentFd, part, flags, 0)
 		if err != nil {
-			if parentFd != firstFd {
-				_ = unix.Close(parentFd) //nolint:errcheck // Best-effort close during error unwind
+			if !isLast && errors.Is(err, unix.ENOTDIR) {
+				return nil, errFilePathCannotBeUsed
 			}
 
 			return nil, err
 		}
 
 		if isLast {
-			if parentFd != firstFd {
-				_ = unix.Close(parentFd) //nolint:errcheck // Best-effort close; fd copied into os.File
-			}
-
 			return validateRegularFile(fd, filepath.Join(dir.Name(), relPath))
-		}
-
-		// Verify intermediate component is a directory.
-		var stat unix.Stat_t
-
-		fstatErr := unix.Fstat(fd, &stat)
-		if fstatErr != nil {
-			_ = unix.Close(fd) //nolint:errcheck // Best-effort close during error unwind
-
-			if parentFd != firstFd {
-				_ = unix.Close(parentFd) //nolint:errcheck // Best-effort close during error unwind
-			}
-
-			return nil, fstatErr
-		}
-
-		if stat.Mode&unix.S_IFMT != unix.S_IFDIR {
-			_ = unix.Close(fd) //nolint:errcheck // Best-effort close for unexpected type
-
-			if parentFd != firstFd {
-				_ = unix.Close(parentFd) //nolint:errcheck // Best-effort close; no longer needed
-			}
-
-			return nil, errFilePathCannotBeUsed
 		}
 
 		if parentFd != firstFd {
