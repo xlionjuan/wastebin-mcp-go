@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -174,7 +175,7 @@ func TestRunCLI_UnknownCommand(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{"unknown"}, &stdout, &stderr)
+	exitCode := runCLI([]string{"unknown"}, strings.NewReader(""), &stdout, &stderr)
 
 	if exitCode != 1 {
 		t.Errorf("expected exit code 1, got %d", exitCode)
@@ -202,7 +203,7 @@ func TestRunCLI_UnknownFlag(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{"--bogus"}, &stdout, &stderr)
+	exitCode := runCLI([]string{"--bogus"}, strings.NewReader(""), &stdout, &stderr)
 
 	if exitCode != 1 {
 		t.Errorf("expected exit code 1, got %d", exitCode)
@@ -230,7 +231,7 @@ func TestRunCLI_CreateHelp(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{"create", "--help"}, &stdout, &stderr)
+	exitCode := runCLI([]string{"create", "--help"}, strings.NewReader(""), &stdout, &stderr)
 
 	if exitCode != 0 {
 		t.Errorf("expected exit code 0, got %d", exitCode)
@@ -250,7 +251,7 @@ func TestRunCLI_CreateMissingContent(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{"create"}, &stdout, &stderr)
+	exitCode := runCLI([]string{"create"}, strings.NewReader(""), &stdout, &stderr)
 
 	if exitCode != 1 {
 		t.Errorf("expected exit code 1, got %d", exitCode)
@@ -274,7 +275,7 @@ func TestRunCLI_CreatePositionalArgs(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{"create", "--content", "ok", "trailing"}, &stdout, &stderr)
+	exitCode := runCLI([]string{"create", "--content", "ok", "trailing"}, strings.NewReader(""), &stdout, &stderr)
 
 	if exitCode != 1 {
 		t.Errorf("expected exit code 1, got %d", exitCode)
@@ -298,7 +299,7 @@ func TestRunCLI_CreateEmptyContentFlag(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{"create", "--content", ""}, &stdout, &stderr)
+	exitCode := runCLI([]string{"create", "--content", ""}, strings.NewReader(""), &stdout, &stderr)
 
 	if exitCode != 1 {
 		t.Errorf("expected exit code 1, got %d", exitCode)
@@ -330,7 +331,7 @@ func TestRunCLI_CreateWithServer(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{"create", "--content", "hello"}, &stdout, &stderr)
+	exitCode := runCLI([]string{"create", "--content", "hello"}, strings.NewReader(""), &stdout, &stderr)
 
 	if exitCode != 0 {
 		t.Errorf("expected exit code 0, got %d", exitCode)
@@ -339,32 +340,36 @@ func TestRunCLI_CreateWithServer(t *testing.T) {
 	if stderr.Len() != 0 {
 		t.Errorf("expected empty stderr, got: %s", stderr.String())
 	}
+
+	var got map[string]string
+
+	err := json.Unmarshal(stdout.Bytes(), &got)
+	if err != nil {
+		t.Fatalf("expected valid JSON on stdout, got %q: %v", stdout.String(), err)
+	}
+
+	want := map[string]string{
+		"hostname": ts.URL,
+		"id":       "ABCDEFG",
+		"url":      "/ABCDEFG",
+		"raw":      "/raw/ABCDEFG",
+	}
+	for k, wantVal := range want {
+		if got[k] != wantVal {
+			t.Errorf("stdout JSON[%q] = %q, want %q", k, got[k], wantVal)
+		}
+	}
 }
 
 func TestRunCLI_NoArgsMCPModeClientError(t *testing.T) {
 	t.Setenv("WASTEBIN_SERVER_URL", "ftp://server")
 	t.Setenv("DEBUG", "true")
 
-	r, w, pipeErr := os.Pipe()
-	if pipeErr != nil {
-		t.Fatalf("failed to create pipe: %v", pipeErr)
-	}
-
-	//nolint:errcheck,gosec // test helper: pipe write best-effort
-	w.WriteString(`{"jsonrpc":"2.0","method":"initialize"}` + "\n")
-
-	//nolint:errcheck,gosec // test helper: pipe close best-effort
-	w.Close()
-
-	oldStdin := os.Stdin
-
-	t.Cleanup(func() { os.Stdin = oldStdin })
-
-	os.Stdin = r
+	stdin := strings.NewReader(`{"jsonrpc":"2.0","method":"initialize"}` + "\n")
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{}, &stdout, &stderr)
+	exitCode := runCLI([]string{}, stdin, &stdout, &stderr)
 
 	if exitCode != 2 {
 		t.Errorf("expected exit code 2, got %d", exitCode)
@@ -378,26 +383,11 @@ func TestRunCLI_NoArgsMCPModeClientError(t *testing.T) {
 func TestRunCLI_NoArgsInvalidStdin(t *testing.T) {
 	t.Setenv("WASTEBIN_SERVER_URL", "http://localhost:9999")
 
-	r, w, pipeErr := os.Pipe()
-	if pipeErr != nil {
-		t.Fatalf("failed to create pipe: %v", pipeErr)
-	}
-
-	//nolint:errcheck,gosec // test helper: pipe write best-effort
-	w.WriteString("not a valid mcp initialize message\n")
-
-	//nolint:errcheck,gosec // test helper: pipe close best-effort
-	w.Close()
-
-	oldStdin := os.Stdin
-
-	t.Cleanup(func() { os.Stdin = oldStdin })
-
-	os.Stdin = r
+	stdin := strings.NewReader("not a valid mcp initialize message\n")
 
 	var stdout, stderr bytes.Buffer
 
-	exitCode := runCLI([]string{}, &stdout, &stderr)
+	exitCode := runCLI([]string{}, stdin, &stdout, &stderr)
 
 	if exitCode != 2 {
 		t.Errorf("expected exit code 2, got %d", exitCode)

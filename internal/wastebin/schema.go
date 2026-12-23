@@ -14,28 +14,17 @@ const (
 	schemaKeyDescription = "description"
 )
 
-// SchemaBuilder builds JSON Schema and tool descriptions for the create_paste
-// MCP tool based on server configuration.
-type SchemaBuilder struct {
-	cfg *Config
-}
-
-// NewSchemaBuilder creates a new SchemaBuilder for the given config.
-func NewSchemaBuilder(cfg *Config) *SchemaBuilder {
-	return &SchemaBuilder{cfg: cfg}
-}
-
 // BuildToolSchema generates the JSON Schema for the create_paste tool input
 // dynamically based on the server configuration.
 //
 //nolint:funlen // Schema assembled verbatim as a map; extraction would obscure the generated document
-func (b *SchemaBuilder) BuildToolSchema() (json.RawMessage, error) {
+func BuildToolSchema(cfg *Config) (json.RawMessage, error) {
 	props := map[string]any{}
 
 	var required []string
 
 	// content -- always included
-	if b.cfg.FileReadEnabled {
+	if cfg.FileReadEnabled {
 		props["content"] = map[string]any{
 			schemaKeyType:        schemaTypeString,
 			schemaKeyDescription: "The text content of the paste. Provide this OR file_path (not both).",
@@ -50,17 +39,17 @@ func (b *SchemaBuilder) BuildToolSchema() (json.RawMessage, error) {
 	}
 
 	// file_path -- only when FileReadEnabled
-	if b.cfg.FileReadEnabled {
+	if cfg.FileReadEnabled {
 		filePathDesc := "Path to a local file to read and upload as paste content. " +
 			"Provide this OR content (not both). The file must be a text file."
 
-		if len(b.cfg.SandboxMounts) > 0 && !b.cfg.SandboxTransparent {
+		if len(cfg.SandboxMounts) > 0 && !cfg.SandboxTransparent {
 			filePathDesc += " Sandbox path translation is available: when " +
 				"`translate_sandbox_path` is set to `true`, the path is " +
 				"translated to the corresponding host path."
 		}
 
-		filePathDesc += b.describePathSecurity()
+		filePathDesc += describePathSecurity(cfg)
 
 		props["file_path"] = map[string]any{
 			schemaKeyType:        schemaTypeString,
@@ -70,7 +59,7 @@ func (b *SchemaBuilder) BuildToolSchema() (json.RawMessage, error) {
 
 	// extension -- optional
 	extDesc := "File extension for syntax highlighting (e.g. 'go', 'py', 'js', 'md')."
-	if b.cfg.FileReadEnabled {
+	if cfg.FileReadEnabled {
 		extDesc += " When using file_path, the extension is detected from the " +
 			"file name if not provided."
 	}
@@ -81,7 +70,7 @@ func (b *SchemaBuilder) BuildToolSchema() (json.RawMessage, error) {
 	}
 
 	// expires -- optional
-	defaultExpiresDesc := DescribeDefaultExpires(b.cfg.DefaultExpires)
+	defaultExpiresDesc := DescribeDefaultExpires(cfg.DefaultExpires)
 	props["expires"] = map[string]any{
 		schemaKeyType: schemaTypeString,
 		schemaKeyDescription: "Expiration time: bare number (seconds) or number plus unit " +
@@ -114,7 +103,7 @@ func (b *SchemaBuilder) BuildToolSchema() (json.RawMessage, error) {
 	}
 
 	// translate_sandbox_path -- only when mounts configured and not transparent
-	if b.cfg.FileReadEnabled && len(b.cfg.SandboxMounts) > 0 && !b.cfg.SandboxTransparent {
+	if cfg.FileReadEnabled && len(cfg.SandboxMounts) > 0 && !cfg.SandboxTransparent {
 		props["translate_sandbox_path"] = map[string]any{
 			schemaKeyType: schemaTypeBoolean,
 			schemaKeyDescription: "Set to true if file_path is a sandbox-internal " +
@@ -148,44 +137,32 @@ func DescribeDefaultExpires(seconds int) string {
 		return "no expiration (paste persists until manually deleted)"
 	}
 
-	years := seconds / secondsPerYear
-	rem := seconds % secondsPerYear
-	days := rem / secondsPerDay
-	rem %= secondsPerDay
-	hours := rem / secondsPerHour
-	rem %= secondsPerHour
-	minutes := rem / secondsPerMinute
-	secs := rem % secondsPerMinute
+	units := []struct {
+		size     int
+		singular string
+		plural   string
+	}{
+		{size: secondsPerYear, singular: "year", plural: "years"},
+		{size: secondsPerDay, singular: "day", plural: "days"},
+		{size: secondsPerHour, singular: "hour", plural: "hours"},
+		{size: secondsPerMinute, singular: "minute", plural: "minutes"},
+		{size: 1, singular: "second", plural: "seconds"},
+	}
+
+	rem := seconds
 
 	var parts []string
-	if years == 1 {
-		parts = append(parts, "1 year")
-	} else if years > 1 {
-		parts = append(parts, fmt.Sprintf("%d years", years))
-	}
 
-	if days == 1 {
-		parts = append(parts, "1 day")
-	} else if days > 1 {
-		parts = append(parts, fmt.Sprintf("%d days", days))
-	}
+	for _, unit := range units {
+		count := rem / unit.size
+		rem %= unit.size
 
-	if hours == 1 {
-		parts = append(parts, "1 hour")
-	} else if hours > 1 {
-		parts = append(parts, fmt.Sprintf("%d hours", hours))
-	}
-
-	if minutes == 1 {
-		parts = append(parts, "1 minute")
-	} else if minutes > 1 {
-		parts = append(parts, fmt.Sprintf("%d minutes", minutes))
-	}
-
-	if secs == 1 {
-		parts = append(parts, "1 second")
-	} else if secs > 1 {
-		parts = append(parts, fmt.Sprintf("%d seconds", secs))
+		switch {
+		case count == 1:
+			parts = append(parts, "1 "+unit.singular)
+		case count > 1:
+			parts = append(parts, fmt.Sprintf("%d %s", count, unit.plural))
+		}
 	}
 
 	human := strings.Join(parts, ", ")
@@ -194,7 +171,7 @@ func DescribeDefaultExpires(seconds int) string {
 }
 
 // BuildToolDescription returns the tool-level description for create_paste.
-func (b *SchemaBuilder) BuildToolDescription() string {
+func BuildToolDescription(cfg *Config) string {
 	desc := "Create a text paste on the configured Wastebin instance. " +
 		"Content supports multiple lines naturally -- include newlines " +
 		"directly in the string value. " +
@@ -206,7 +183,7 @@ func (b *SchemaBuilder) BuildToolDescription() string {
 		"Password-protected pastes require the Wastebin-Password header " +
 		"for retrieval."
 
-	if b.cfg.FileReadEnabled {
+	if cfg.FileReadEnabled {
 		desc += " Use 'content' for inline text or 'file_path' to upload a local file." +
 			" File paths are validated against the configured path policy."
 	} else {
@@ -218,29 +195,29 @@ func (b *SchemaBuilder) BuildToolDescription() string {
 
 // describePathSecurity returns the security section of the file_path
 // description based on the configured path policy.
-func (b *SchemaBuilder) describePathSecurity() string {
-	if len(b.cfg.AllowedPaths) > 0 {
+func describePathSecurity(cfg *Config) string {
+	if len(cfg.AllowedPaths) > 0 {
 		desc := " SECURITY: Only paths under ALLOWED_PATHS are accepted."
 
-		if !b.cfg.DisableBuiltinBlocklist {
+		if !cfg.DisableBuiltinBlocklist {
 			desc += " Sensitive components remain blocked."
 		}
 
 		return desc
 	}
 
-	if !b.cfg.DisableBuiltinBlocklist {
+	if !cfg.DisableBuiltinBlocklist {
 		desc := " SECURITY: The built-in blocklist rejects system paths (/etc, /proc, /sys, /dev) " +
 			"and sensitive components (.ssh, .gnupg, .aws, .kube, .docker, .git)."
 
-		if len(b.cfg.BlockedPaths) > 0 {
+		if len(cfg.BlockedPaths) > 0 {
 			desc += " User-defined BLOCKED_PATHS also apply."
 		}
 
 		return desc
 	}
 
-	if len(b.cfg.BlockedPaths) > 0 {
+	if len(cfg.BlockedPaths) > 0 {
 		return " SECURITY: Paths are validated against user-defined BLOCKED_PATHS."
 	}
 

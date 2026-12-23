@@ -33,16 +33,16 @@ func ParseSandboxMounts(input string) ([]SandboxMount, error) {
 			continue
 		}
 
-		parts := strings.SplitN(pair, ":", 2) //nolint:mnd // splitting into 2 parts is inherent to the format
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		hostPart, sandboxPart, found := strings.Cut(pair, ":")
+		if !found || hostPart == "" || sandboxPart == "" {
 			return nil, fmt.Errorf(
 				"%w at index %d: %q (expected host:sandbox format)",
 				errInvalidSandboxMount, idx, pair,
 			)
 		}
 
-		hostPath := strings.TrimSpace(parts[0])
-		sandboxPath := strings.TrimSpace(parts[1])
+		hostPath := strings.TrimSpace(hostPart)
+		sandboxPath := strings.TrimSpace(sandboxPart)
 
 		if !strings.HasPrefix(hostPath, "/") {
 			return nil, fmt.Errorf(
@@ -127,22 +127,12 @@ func sandboxRelativePath(base, target string) (string, bool) {
 		return strings.TrimPrefix(target, "/"), true
 	}
 
-	prefix := base + "/"
-	if !strings.HasPrefix(target, prefix) {
+	rel, ok := strings.CutPrefix(target, base+"/")
+	if !ok {
 		return "", false
 	}
 
-	return strings.TrimPrefix(target, prefix), true
-}
-
-// Translator translates sandbox paths to host paths.
-type Translator struct {
-	mounts []SandboxMount
-}
-
-// NewTranslator creates a new Translator from the given mounts.
-func NewTranslator(mounts []SandboxMount) *Translator {
-	return &Translator{mounts: mounts}
+	return rel, true
 }
 
 // isUnderMountHost checks whether the given path is under any configured
@@ -160,10 +150,10 @@ func isUnderMountHost(path string, mounts []SandboxMount) bool {
 	return false
 }
 
-// Translate converts sandbox path to host path.
-// Returns empty string and false if no mount matches.
-func (t *Translator) Translate(sandboxPath string) (string, bool) {
-	for _, mount := range t.mounts {
+// translateSandboxPath converts a sandbox path to a host path using the
+// configured mounts. Returns empty string and false if no mount matches.
+func translateSandboxPath(mounts []SandboxMount, sandboxPath string) (string, bool) {
+	for _, mount := range mounts {
 		rel, ok := sandboxRelativePath(mount.SandboxPath, sandboxPath)
 		if !ok {
 			continue

@@ -79,12 +79,7 @@ func checkNoSandboxTranslationEnv() error {
 // from the environment, creates a Wastebin client, builds CreatePasteArgs from
 // the provided CLI flags, calls CreatePaste, and prints the JSON response to
 // stdout.
-//
-// NOTE: JSON output is written directly to os.Stdout (not through a caller-
-// provided io.Writer), so runCLIMode cannot be cleanly unit-tested for output
-// capture. For automated schema/response verification see mcp_test.go and
-// schema_test.go.
-func runCLIMode(flags *CLIFlags) error {
+func runCLIMode(flags *CLIFlags, stdout io.Writer) error {
 	err := checkNoSandboxTranslationEnv()
 	if err != nil {
 		return err
@@ -117,7 +112,7 @@ func runCLIMode(flags *CLIFlags) error {
 		return fmt.Errorf("create paste failed: %w", err)
 	}
 
-	err = json.NewEncoder(os.Stdout).Encode(resp)
+	err = json.NewEncoder(stdout).Encode(resp)
 	if err != nil {
 		return fmt.Errorf("failed to encode response: %w", err)
 	}

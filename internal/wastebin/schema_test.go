@@ -12,7 +12,7 @@ func TestSchemaBuilder_ContentRequired(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = false
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestSchemaBuilder_FileModeEnabled(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = true
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -103,7 +103,7 @@ func TestSchemaBuilder_SandboxMounts(t *testing.T) {
 	}
 	cfg.SandboxTransparent = false
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestSchemaBuilder_SandboxTransparent(t *testing.T) {
 	}
 	cfg.SandboxTransparent = true
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestSchemaBuilder_AdditionalProperties(t *testing.T) {
 
 	cfg := DefaultConfig()
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -186,7 +186,7 @@ func TestSchemaBuilder_FilePathDescription_AllowedPathsConfigured(t *testing.T) 
 	cfg.FileReadEnabled = true
 	cfg.AllowedPaths = []string{"/home/allowed"}
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -238,7 +238,7 @@ func TestSchemaBuilder_FilePathDescription_NoAllowedPaths(t *testing.T) {
 	cfg.FileReadEnabled = true
 	cfg.AllowedPaths = nil
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -292,7 +292,7 @@ func TestSchemaBuilder_BasicFields(t *testing.T) {
 
 	cfg := DefaultConfig()
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestSchemaBuilder_BuildToolDescription(t *testing.T) {
 	t.Parallel()
 
 	cfg := DefaultConfig()
-	desc := NewSchemaBuilder(cfg).BuildToolDescription()
+	desc := BuildToolDescription(cfg)
 
 	if !strings.Contains(desc, "content") {
 		t.Error("expected description to mention content")
@@ -398,7 +398,7 @@ func TestSchemaBuilder_SchemaTypeObject(t *testing.T) {
 
 	cfg := DefaultConfig()
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -421,7 +421,7 @@ func TestSchemaBuilder_ExpiresDescriptionIncludesDefault(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DefaultExpires = 3600 // 1 hour
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -460,7 +460,7 @@ func TestSchemaBuilder_NoSandboxMounts_NoTranslateParam(t *testing.T) {
 	cfg.FileReadEnabled = true
 	cfg.SandboxMounts = nil
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -488,7 +488,7 @@ func TestSchemaBuilder_ContentDescriptionWithFileMode(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = true
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -526,7 +526,7 @@ func TestSchemaBuilder_ContentDescriptionWithoutFileMode(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = false
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -568,7 +568,7 @@ func TestSchemaBuilder_FilePathDescription_SandboxTranslationMentioned(t *testin
 	}
 	cfg.SandboxTransparent = false
 
-	schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+	schema, err := BuildToolSchema(cfg)
 	if err != nil {
 		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
@@ -605,7 +605,7 @@ func TestSchemaBuilder_BuildToolDescription_FileReadDisabled(t *testing.T) {
 
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = false
-	desc := NewSchemaBuilder(cfg).BuildToolDescription()
+	desc := BuildToolDescription(cfg)
 
 	if !strings.Contains(desc, "content") {
 		t.Error("expected description to mention content")
@@ -647,7 +647,7 @@ func TestSchemaBuilder_ExtensionDescription(t *testing.T) {
 			cfg := DefaultConfig()
 			cfg.FileReadEnabled = tt.fileReadOn
 
-			schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+			schema, err := BuildToolSchema(cfg)
 			if err != nil {
 				t.Fatalf("BuildToolSchema failed: %v", err)
 			}
@@ -775,7 +775,7 @@ func TestSchemaBuilder_FilePathSecurityDescription(t *testing.T) {
 			cfg.DisableBuiltinBlocklist = tt.disableBuiltin
 			cfg.BlockedPaths = tt.blockedPaths
 
-			schema, err := NewSchemaBuilder(cfg).BuildToolSchema()
+			schema, err := BuildToolSchema(cfg)
 			if err != nil {
 				t.Fatalf("BuildToolSchema failed: %v", err)
 			}

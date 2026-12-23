@@ -348,15 +348,13 @@ func TestTranslator(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			tr := NewTranslator(tt.mounts)
-
-			host, ok := tr.Translate(tt.sandbox)
+			host, ok := translateSandboxPath(tt.mounts, tt.sandbox)
 			if ok != tt.wantOK {
-				t.Errorf("Translate(%q) ok=%v, want ok=%v", tt.sandbox, ok, tt.wantOK)
+				t.Errorf("translateSandboxPath(%q) ok=%v, want ok=%v", tt.sandbox, ok, tt.wantOK)
 			}
 
 			if tt.wantOK && host != tt.want {
-				t.Errorf("Translate(%q) = %q, want %q", tt.sandbox, host, tt.want)
+				t.Errorf("translateSandboxPath(%q) = %q, want %q", tt.sandbox, host, tt.want)
 			}
 		})
 	}

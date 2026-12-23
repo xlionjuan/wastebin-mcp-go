@@ -25,9 +25,9 @@ func TestBuildPasteSchemaContentRequired(t *testing.T) {
 	cfg := wastebin.DefaultConfig()
 	cfg.FileReadEnabled = false
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -76,9 +76,9 @@ func TestBuildPasteSchemaFileModeEnabled(t *testing.T) {
 	cfg := wastebin.DefaultConfig()
 	cfg.FileReadEnabled = true
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -116,9 +116,9 @@ func TestBuildPasteSchemaSandboxMounts(t *testing.T) {
 	}
 	cfg.SandboxTransparent = false
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -159,9 +159,9 @@ func TestBuildPasteSchemaFilteredSandboxMounts(t *testing.T) {
 		t.Fatalf("ConfigFromEnv failed: %v", err)
 	}
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -191,9 +191,9 @@ func TestBuildPasteSchemaSandboxTransparent(t *testing.T) {
 	}
 	cfg.SandboxTransparent = true
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -218,9 +218,9 @@ func TestBuildPasteSchemaAdditionalProperties(t *testing.T) {
 
 	cfg := wastebin.DefaultConfig()
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -242,9 +242,9 @@ func TestBuildPasteSchemaFilePathDescription_AllowedPathsConfigured(t *testing.T
 	cfg.FileReadEnabled = true
 	cfg.AllowedPaths = []string{"/home/allowed"}
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -294,9 +294,9 @@ func TestBuildPasteSchemaFilePathDescription_NoAllowedPaths(t *testing.T) {
 	cfg.FileReadEnabled = true
 	cfg.AllowedPaths = nil
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -348,9 +348,9 @@ func TestBuildPasteSchemaBasicFields(t *testing.T) {
 
 	cfg := wastebin.DefaultConfig()
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
-		t.Fatalf("buildPasteSchema failed: %v", err)
+		t.Fatalf("BuildToolSchema failed: %v", err)
 	}
 
 	var parsed map[string]any
@@ -453,7 +453,7 @@ func TestCreatePasteToolName(t *testing.T) {
 func TestBuildToolDescription(t *testing.T) {
 	t.Parallel()
 
-	desc := wastebin.NewSchemaBuilder(wastebin.DefaultConfig()).BuildToolDescription()
+	desc := wastebin.BuildToolDescription(wastebin.DefaultConfig())
 
 	if !strings.Contains(desc, "content") {
 		t.Error("expected description to mention content")
@@ -1320,7 +1320,7 @@ func TestRunMCPMode_ClientError(t *testing.T) {
 	cfg := &wastebin.Config{}
 	stdin := strings.NewReader("")
 
-	err := runMCPMode(cfg, stdin)
+	err := runMCPMode(cfg, stdin, io.Discard)
 	if err == nil {
 		t.Fatal("expected error")
 	}

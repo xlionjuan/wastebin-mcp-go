@@ -146,7 +146,7 @@ var errOpenEmptyPath = errors.New("open: empty relative path")
 //
 // Errors that carry structured, programmatically-relevant data are typed so
 // errors.As can extract that data. Each typed error wraps the legacy sentinel
-// it replaces; Unwrap() and Is() keep existing errors.Is(err, <sentinel>)
+// it replaces via Unwrap(), keeping existing errors.Is(err, <sentinel>)
 // assertions working through the chain. PathNotFoundError and
 // PathPermissionError additionally join the underlying OS error into Unwrap()
 // so errors.Is(err, os.ErrNotExist) / os.ErrPermission keep matching.
@@ -159,195 +159,145 @@ var errOpenEmptyPath = errors.New("open: empty relative path")
 type ContentTooLargeError struct {
 	Size  int64 // Size is the size of the content, in bytes.
 	Limit int64 // Limit is the configured maximum size, in bytes.
-	err   error
 }
 
 var _ error = (*ContentTooLargeError)(nil)
 
 func newContentTooLargeError(size, limit int64) *ContentTooLargeError {
-	return &ContentTooLargeError{Size: size, Limit: limit, err: errContentTooLarge}
+	return &ContentTooLargeError{Size: size, Limit: limit}
 }
 
 func (e *ContentTooLargeError) Error() string {
 	return fmt.Sprintf("%v: %d bytes exceeds limit of %d bytes", errContentTooLarge, e.Size, e.Limit)
 }
 
-// Is reports whether target is the legacy errContentTooLarge sentinel, keeping
-// existing errors.Is(err, errContentTooLarge) checks working through this type.
-func (e *ContentTooLargeError) Is(target error) bool {
-	return target == errContentTooLarge
-}
-
 func (e *ContentTooLargeError) Unwrap() error {
-	return e.err
+	return errContentTooLarge
 }
 
 // InvalidExtensionError indicates that a caller-provided extension contains
 // characters that would create malformed Wastebin URLs.
 type InvalidExtensionError struct {
 	Ext string // Ext is the caller-provided extension.
-	err error
 }
 
 var _ error = (*InvalidExtensionError)(nil)
 
 func newInvalidExtensionError(ext string) *InvalidExtensionError {
-	return &InvalidExtensionError{Ext: ext, err: errInvalidExtension}
+	return &InvalidExtensionError{Ext: ext}
 }
 
 func (e *InvalidExtensionError) Error() string {
 	return fmt.Sprintf("%v: %q", errInvalidExtension, e.Ext)
 }
 
-// Is reports whether target is the legacy errInvalidExtension sentinel, keeping
-// existing errors.Is(err, errInvalidExtension) checks working through this type.
-func (e *InvalidExtensionError) Is(target error) bool {
-	return target == errInvalidExtension
-}
-
 func (e *InvalidExtensionError) Unwrap() error {
-	return e.err
+	return errInvalidExtension
 }
 
 // PathNotFoundError indicates that the specified file does not exist.
 type PathNotFoundError struct {
 	Underlying error // Underlying is the original filesystem error.
-	err        error
 }
 
 var _ error = (*PathNotFoundError)(nil)
 
 func newPathNotFoundError(underlying error) *PathNotFoundError {
-	return &PathNotFoundError{Underlying: underlying, err: errPathNotFound}
+	return &PathNotFoundError{Underlying: underlying}
 }
 
 func (e *PathNotFoundError) Error() string {
 	return fmt.Sprintf("%v: %v", errPathNotFound, e.Underlying)
 }
 
-// Is reports whether target is the legacy errPathNotFound sentinel, keeping
-// existing errors.Is(err, errPathNotFound) checks working through this type.
-func (e *PathNotFoundError) Is(target error) bool {
-	return target == errPathNotFound
-}
-
 // Unwrap joins the legacy sentinel with the underlying filesystem error so
 // errors.Is matches either errPathNotFound or the OS error class
 // (e.g. os.ErrNotExist) through the chain.
 func (e *PathNotFoundError) Unwrap() error {
-	return errors.Join(e.err, e.Underlying)
+	return errors.Join(errPathNotFound, e.Underlying)
 }
 
 // PathPermissionError indicates that the specified file exists but is not
 // readable.
 type PathPermissionError struct {
 	Underlying error // Underlying is the original filesystem error.
-	err        error
 }
 
 var _ error = (*PathPermissionError)(nil)
 
 func newPathPermissionError(underlying error) *PathPermissionError {
-	return &PathPermissionError{Underlying: underlying, err: errPathPermissionDenied}
+	return &PathPermissionError{Underlying: underlying}
 }
 
 func (e *PathPermissionError) Error() string {
 	return fmt.Sprintf("%v: %v", errPathPermissionDenied, e.Underlying)
 }
 
-// Is reports whether target is the legacy errPathPermissionDenied sentinel,
-// keeping existing errors.Is(err, errPathPermissionDenied) checks working.
-func (e *PathPermissionError) Is(target error) bool {
-	return target == errPathPermissionDenied
-}
-
 // Unwrap joins the legacy sentinel with the underlying filesystem error so
 // errors.Is matches either errPathPermissionDenied or the OS error class
 // (e.g. os.ErrPermission) through the chain.
 func (e *PathPermissionError) Unwrap() error {
-	return errors.Join(e.err, e.Underlying)
+	return errors.Join(errPathPermissionDenied, e.Underlying)
 }
 
 // SandboxNoMatchError indicates that the sandbox path does not match any
 // configured mount.
 type SandboxNoMatchError struct {
 	Path string // Path is the sandbox path that matched no mount.
-	err  error
 }
 
 var _ error = (*SandboxNoMatchError)(nil)
 
 func newSandboxNoMatchError(path string) *SandboxNoMatchError {
-	return &SandboxNoMatchError{Path: path, err: errSandboxTranslationNoMatch}
+	return &SandboxNoMatchError{Path: path}
 }
 
 func (e *SandboxNoMatchError) Error() string {
 	return fmt.Sprintf("%v: %s", errSandboxTranslationNoMatch, e.Path)
 }
 
-// Is reports whether target is the legacy errSandboxTranslationNoMatch
-// sentinel, keeping existing errors.Is(err, errSandboxTranslationNoMatch)
-// checks working through this type.
-func (e *SandboxNoMatchError) Is(target error) bool {
-	return target == errSandboxTranslationNoMatch
-}
-
 func (e *SandboxNoMatchError) Unwrap() error {
-	return e.err
+	return errSandboxTranslationNoMatch
 }
 
 // BlockedComponentError indicates that a path contains a built-in blocked
 // component (e.g. .ssh, .git).
 type BlockedComponentError struct {
 	Component string // Component is the blocked path component.
-	err       error
 }
 
 var _ error = (*BlockedComponentError)(nil)
 
 func newBlockedComponentError(component string) *BlockedComponentError {
-	return &BlockedComponentError{Component: component, err: errBuiltinBlockedComponent}
+	return &BlockedComponentError{Component: component}
 }
 
 func (e *BlockedComponentError) Error() string {
 	return fmt.Sprintf("%v: %s", errBuiltinBlockedComponent, e.Component)
 }
 
-// Is reports whether target is the legacy errBuiltinBlockedComponent sentinel,
-// keeping existing errors.Is(err, errBuiltinBlockedComponent) checks working.
-func (e *BlockedComponentError) Is(target error) bool {
-	return target == errBuiltinBlockedComponent
-}
-
 func (e *BlockedComponentError) Unwrap() error {
-	return e.err
+	return errBuiltinBlockedComponent
 }
 
 // BlockedPrefixError indicates that a path is under a built-in blocked system
 // directory prefix (e.g. /etc, /proc).
 type BlockedPrefixError struct {
 	Prefix string // Prefix is the blocked path prefix.
-	err    error
 }
 
 var _ error = (*BlockedPrefixError)(nil)
 
 func newBlockedPrefixError(prefix string) *BlockedPrefixError {
-	return &BlockedPrefixError{Prefix: prefix, err: errBuiltinBlockedPrefix}
+	return &BlockedPrefixError{Prefix: prefix}
 }
 
 func (e *BlockedPrefixError) Error() string {
 	return fmt.Sprintf("%v: %s", errBuiltinBlockedPrefix, e.Prefix)
 }
 
-// Is reports whether target is the legacy errBuiltinBlockedPrefix sentinel,
-// keeping existing errors.Is(err, errBuiltinBlockedPrefix) checks working.
-func (e *BlockedPrefixError) Is(target error) bool {
-	return target == errBuiltinBlockedPrefix
-}
-
 func (e *BlockedPrefixError) Unwrap() error {
-	return e.err
+	return errBuiltinBlockedPrefix
 }
 
 // HTTPError indicates that the Wastebin server returned a non-OK HTTP status.
@@ -355,50 +305,44 @@ func (e *BlockedPrefixError) Unwrap() error {
 type HTTPError struct {
 	StatusCode int    // StatusCode is the HTTP status code returned by the server.
 	Body       string // Body is the (truncated) response body for diagnostics.
-	err        error
 }
 
 var _ error = (*HTTPError)(nil)
 
-func newHTTPError(statusCode int, body string) *HTTPError {
-	var sentinel error
-
+func httpErrorSentinel(statusCode int) error {
 	switch statusCode {
 	case http.StatusForbidden:
-		sentinel = errServerRejected
+		return errServerRejected
 	case http.StatusRequestEntityTooLarge:
-		sentinel = errContentTooLargeServer
+		return errContentTooLargeServer
 	case http.StatusUnprocessableEntity:
-		sentinel = errServerValidation
+		return errServerValidation
 	default:
-		sentinel = errUnknownHTTP
+		return errUnknownHTTP
 	}
+}
 
-	return &HTTPError{StatusCode: statusCode, Body: body, err: sentinel}
+func newHTTPError(statusCode int, body string) *HTTPError {
+	return &HTTPError{StatusCode: statusCode, Body: body}
 }
 
 func (e *HTTPError) Error() string {
+	sentinel := httpErrorSentinel(e.StatusCode)
+
 	switch e.StatusCode {
 	case http.StatusUnprocessableEntity:
 		if e.Body == "" {
-			return errServerValidation.Error()
+			return sentinel.Error()
 		}
 
-		return fmt.Sprintf("%v: %s", errServerValidation, e.Body)
+		return fmt.Sprintf("%v: %s", sentinel, e.Body)
 	case http.StatusForbidden, http.StatusRequestEntityTooLarge:
-		return e.err.Error()
+		return sentinel.Error()
 	default:
-		return fmt.Sprintf("%v: HTTP %d", errUnknownHTTP, e.StatusCode)
+		return fmt.Sprintf("%v: HTTP %d", sentinel, e.StatusCode)
 	}
 }
 
-// Is reports whether target is the status-specific legacy sentinel wrapped by
-// this error, keeping existing errors.Is(err, <status sentinel>) checks
-// working through the chain.
-func (e *HTTPError) Is(target error) bool {
-	return target == e.err
-}
-
 func (e *HTTPError) Unwrap() error {
-	return e.err
+	return httpErrorSentinel(e.StatusCode)
 }
