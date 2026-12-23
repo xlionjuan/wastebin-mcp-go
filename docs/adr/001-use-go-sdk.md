@@ -77,12 +77,14 @@ searxng-mcp-go.
   `initialize`, `server/discover`, or any request carrying the stateless
   protocol metadata in `params._meta` for protocol version `2026-07-28`) to
   prevent hanging when piped non-MCP input. The first-line transport bound is
-  derived from the configured `WASTEBIN_MCP_MAX_CONTENT_SIZE` (capped at
-  256 MiB) plus a 64 KiB JSON envelope/escaping allowance, so a first-request
-  `tools/call` carrying content up to the configured limit passes the gate
-  under typical JSON escaping; heavy escaping (quotes, control characters,
-  HTML metacharacters) expands the wire representation and lowers the
-  effective first-call content ceiling.
+  derived as `min(WASTEBIN_MCP_MAX_CONTENT_SIZE + 64 KiB, 16 MiB)` (capped at
+  `mcp.DefaultMaxLineLength` = 16 MiB to match `go-sdk`'s stdio `IOTransport`
+  frame limit), so a first-request `tools/call` carrying content up to the
+  configured limit (subject to the 16 MiB stdio line cap) passes the gate under
+  typical JSON escaping; `WASTEBIN_MCP_MAX_CONTENT_SIZE` up to 256 MiB still
+  applies to `file_path` and CLI modes. Heavy escaping (quotes, control
+  characters, HTML metacharacters) expands the wire representation and lowers
+  the effective first-call content ceiling.
 
 ### 3. Do NOT Add a `get_paste` Tool
 

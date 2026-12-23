@@ -47,7 +47,7 @@ go build -ldflags="-X main.version=$(git describe --tags --always)" -o wastebin-
 | `WASTEBIN_MCP_BLOCKED_PATHS` | | — | Comma-separated absolute directory paths to block for file reads (e.g. `/home/user/secret`). Relative entries are rejected at startup. Each entry stores both a lexical form (as configured) and a resolved form (after `EvalSymlinks`, with fallback to `Clean` for non-existent paths). A pre-resolution lexical check on the absolute request path catches late-created or retargeted symlinks, including relative `file_path` values in CLI mode. A post-resolution resolved check catches access through the canonical target. Empty by default — the built-in blocklist handles system directories (`/etc`, `/proc`, `/sys`, `/dev`) separately |
 | `WASTEBIN_MCP_ALLOW_INSECURE_PASSWORD` | | `false` | Allow password-protected pastes over non-loopback HTTP connections. By default, password-protected pastes are rejected when using `http://` with a non-loopback host. Loopback addresses (localhost, 127.0.0.1, ::1) are always allowed with a warning |
 | `WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST` | | `false` | Set to `true` to disable the built-in blocklist (system directory prefixes + sensitive path components). When enabled, only the user-configured blocklist (`WASTEBIN_MCP_BLOCKED_PATHS`) and allowlist (`WASTEBIN_MCP_ALLOWED_PATHS`) apply. Since `WASTEBIN_MCP_BLOCKED_PATHS` is empty by default, this flag alone (without explicit blocklist or allowlist) allows all paths. Use with caution |
-| `WASTEBIN_MCP_MAX_CONTENT_SIZE` | | `1048576` | Maximum paste content size in bytes (client-side guard). Also determines the stdio first-message transport bound (this value plus a 64 KiB JSON envelope/escaping allowance) — see [Stdio Transport](#stdio-transport). Values above `268435456` (256 MiB) are rejected |
+| `WASTEBIN_MCP_MAX_CONTENT_SIZE` | | `1048576` | Maximum paste content size in bytes (client-side guard). Also determines the stdio first-message transport bound: `min(WASTEBIN_MCP_MAX_CONTENT_SIZE + 64 KiB, 16 MiB)` (capped at `mcp.DefaultMaxLineLength` = 16 MiB to match `go-sdk`'s stdio `IOTransport` frame limit) — see [Stdio Transport](#stdio-transport). Values above `268435456` (256 MiB) are rejected; values up to 256 MiB still apply to `file_path` and CLI modes |
 | `WASTEBIN_MCP_SANDBOX_MOUNTS` | | — | Docker-style mount mappings (`host_path:sandbox_path,...`) for sandbox path translation. Sandbox paths must be absolute POSIX paths and must not contain `..` components. **MCP mode only** — the CLI rejects this variable (sandbox path translation is not supported in CLI mode) |
 | `WASTEBIN_MCP_SANDBOX_TRANSPARENT` | | `false` | When set, sandbox path translation happens automatically. **MCP mode only** — the CLI rejects this variable |
 | `DEBUG` | | — | Set to `1` or `true` to enable debug logging (sparse `slog.Debug` entries on stderr — paste submission info, sandbox translation, error details; not an HTTP wire dump) |
@@ -84,25 +84,28 @@ the server prints an error to stderr and exits immediately — this prevents the
 process from hanging when piped non-MCP input.
 
 The first-line bound is a **transport limit**, not a content validator. It is
-derived from the configured paste content limit: `WASTEBIN_MCP_MAX_CONTENT_SIZE`
-plus a fixed 64 KiB allowance for the JSON-RPC envelope and JSON escaping
-(`mcpFirstMessageEnvelopeAllowance`). The configured content size itself is
-capped at 256 MiB (`MaxContentSizeLimit`); larger values are rejected at
-startup, so the derived bound and its integer arithmetic can never overflow
-(including on 32-bit targets). The gate reads the first line incrementally with
-a small fixed buffer and accumulates at most `limit + 1` bytes (bounded memory)
+derived from the configured paste content limit as
+`min(WASTEBIN_MCP_MAX_CONTENT_SIZE + 64 KiB, 16 MiB)`: the fixed 64 KiB
+allowance (`mcpFirstMessageEnvelopeAllowance`) covers the JSON-RPC envelope and
+JSON escaping, and the result is capped at `mcp.DefaultMaxLineLength` (16 MiB)
+to match `go-sdk`'s stdio `IOTransport` frame limit. The configured content size
+itself is capped at 256 MiB (`MaxContentSizeLimit`); larger values are rejected
+at startup, so the derived bound and its integer arithmetic can never overflow
+(including on 32-bit targets), while values up to 256 MiB still apply to
+`file_path` and CLI modes. The gate reads the first line incrementally with a
+small fixed buffer and accumulates at most `limit + 1` bytes (bounded memory)
 before rejecting an oversized first line, so the configured maximum is never
 allocated up front.
 
 This keeps the gate consistent with the valid payload contract: a first-request
-`tools/call` carrying content up to the configured limit (typical escaping)
-passes, instead of failing only because it is the first message. Content that
-requires heavy JSON escaping (many quotes, control characters, or HTML
-metacharacters) expands the wire representation and lowers the effective
-first-call content ceiling accordingly — the gate enforces a wire-size bound,
-so heavily escaped content can be rejected as a first request even when its
-decoded size is well below the configured limit. Full content and metadata
-validation is left to the MCP SDK and the `create_paste` handler.
+`tools/call` carrying content up to the configured limit (subject to the 16 MiB
+stdio line cap, under typical escaping) passes, instead of failing only because
+it is the first message. Content that requires heavy JSON escaping (many quotes,
+control characters, or HTML metacharacters) expands the wire representation and
+lowers the effective first-call content ceiling accordingly — the gate enforces
+a wire-size bound, so heavily escaped content can be rejected as a first request
+even when its decoded size is well below the configured limit. Full content and
+metadata validation is left to the MCP SDK and the `create_paste` handler.
 
 **Logging:** All server-side logging (info, warnings, errors) goes to stderr.
 Tool results (JSON) are written to stdout.
@@ -186,7 +189,10 @@ wastebin-mcp-go create --content "test" --debug
 | `--password TEXT` | Encrypt paste with password |
 | `--debug` | Enable debug logging |
 | `--help` | Show help message |
-| `--version` | Show version information |
+
+> **Note:** `--version` is a top-level global flag (`wastebin-mcp-go --version`),
+> not a `create` subcommand flag. `--help` is supported both globally and on
+> `create`.
 
 ### Exit Codes
 
@@ -274,8 +280,11 @@ After the pre-resolution checks, all paths are resolved via
 `filepath.EvalSymlinks` and `filepath.Clean` before validation, preventing
 symlink-based bypass of the allowlist or blocklist. For defence in depth, the
 actual file open uses `openat(2)` with `O_NOFOLLOW` to walk every path
-component from a trusted root fd (`/`), preventing TOCTOU symlink-swap attacks
-between validation and file open.
+component from a trusted root fd (`/`), using `O_DIRECTORY` on intermediate
+components (preventing intermediate FIFO blocking and rejecting intermediate
+symlinks with `ENOTDIR`) and `O_NONBLOCK` on the final component (rejecting
+final symlinks with `ELOOP`), preventing TOCTOU symlink-swap attacks between
+validation and file open.
 
 ### Binary Detection
 

@@ -29,7 +29,7 @@
 | `just test-e2e` | E2E tests against a configured Wastebin server |
 | `just vulncheck` | Known vulnerability scan |
 | `just lint` | Lint; CI uses v2.12.2 |
-| `just fmt-check` | Check formatting (gofumpt / goimports / gci) |
+| `just fmt-check` | Check formatting (gofumpt / gofmt / gci) |
 | `just vet` | Static analysis fallback |
 | `just verify` | Full non-E2E verification gate |
 
@@ -47,8 +47,10 @@ for Go execution, run:
 Run `just vulncheck` separately when the change affects the vulnerability scan
 or release security gate; it is intentionally not part of `just verify`.
 
-For MCP tool schema changes, also verify with a CLI mode test or manual MCP
-inspection after the build gate.
+For MCP tool schema changes, verify schema construction with `mcp_test.go` and
+`schema_test.go` (automated tests covering dynamic schema), in addition to
+`just verify`. `runCLIMode` accepts a `stdout io.Writer`, so `cli_test.go` and
+`main_test.go` also capture and assert CLI JSON output directly.
 
 For workflow-only changes that do not affect Go execution, use targeted
 workflow validation instead of the Go completion gate. At minimum, inspect the

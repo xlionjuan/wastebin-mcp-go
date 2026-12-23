@@ -11,7 +11,7 @@ Use the `gh` CLI for all GitHub operations. Do not use browser tools for GitHub.
 
 **OpenCode**
 
-GitHub issue and PR comments must include `/oc` to invoke
+GitHub issue and PR comments must include `/oc` or `/opencode` to invoke
 `.github/workflows/opencode.yml`; comments without that trigger text will not
 invoke OpenCode. The manual
 `.github/workflows/opencode-doc-code-alignment.yml` workflow runs a doc/code

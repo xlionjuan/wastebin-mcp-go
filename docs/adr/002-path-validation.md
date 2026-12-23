@@ -214,19 +214,16 @@ Key points:
   equal to `Lexical` if the path did not exist at startup). This dual
   identity prevents late-created or retargeted symlinks from bypassing the
   user blocklist.
-- Builtin blocklist stages are composed via the `BlocklistStages` type, which
-  holds optional `Stage` closures. `DisableBuiltinBlocklist` is consumed exactly
-  at the point of pipeline construction (`newBlocklistStages`) — the validation
-  code itself never checks the flag.
-- `Stage func(path string) (string, error)` is a composable validation step.
-  Stages are composed via `BlocklistStages` struct fields rather than a
-  `Pipeline` runner (the `Pipeline` type was dropped as dead code — stages
-  are always dispatched through their `BlocklistStages` accessor).
+- Builtin blocklist checks are gated directly with `!cfg.DisableBuiltinBlocklist`
+  inside `validateFilePath` (the earlier `BlocklistStages`, `Stage`, and
+  `newBlocklistStages` wrapper types were removed as unnecessary indirection).
+- Builtin prefix matching is handled directly by
+  `matchBuiltinPrefix(cleaned string) (string, bool)`, and allowlist matching
+  by `isAllowedPath(resolvedPath string, allowedPaths []string) bool`.
 - Component matching is consolidated into a single helper:
   `hasComponentBlockedIn(path string, components []string) (string, bool)`.
-  The pre-resolution `hasComponentBlocked`, the resolved-path-only
-  `isComponentBlocked`, and the component check inside `isBuiltinBlocked` all
-  delegate to this function.
+  The pre-resolution `hasComponentBlocked` and the resolved-path component
+  check inside `validateFilePath` both delegate to this function.
 - All stages are pure functions operating on strings/paths —
   no external dependencies.
 - The `Config` struct gains: `DisableBuiltinBlocklist bool` field.
@@ -304,13 +301,19 @@ in `internal/wastebin/open.go`:
    pinned directory fd. (The root directory cannot be a symlink on Linux, but
    `O_NOFOLLOW` is applied defensively.)
 
-2. **Component walk**: Each path component is opened relative to the previous
-   one using `unix.Openat(parentFd, component, O_RDONLY|O_NOFOLLOW|O_CLOEXEC,
-   0)`. Intermediate components are verified to be directories via `Fstat`.
+2. **Component walk**: `openRelNoFollow` opens each path component relative to
+   the previous one using `unix.Openat(parentFd, component, flags, 0)` with
+   `O_RDONLY|O_NOFOLLOW|O_CLOEXEC`. Intermediate components additionally pass
+   `unix.O_DIRECTORY` so non-directories (including FIFOs) fail atomically with
+   `ENOTDIR` without blocking, and intermediate symlinks fail with `ENOTDIR`
+   (mapped to `errFilePathCannotBeUsed`) instead of being followed. The final
+   component passes `unix.O_NONBLOCK` and is verified to be a regular file via
+   `unix.Fstat`.
 
-3. **Result**: The final component is returned as an `*os.File`. If any
-   component is (or becomes) a symlink, `openat` returns `ELOOP` instead of
-   following it.
+3. **Result**: The final component is returned as an `*os.File`. If an
+   intermediate component is (or becomes) a symlink, `openat` returns `ENOTDIR`
+   (mapped to `errFilePathCannotBeUsed`); if the final component is (or becomes)
+   a symlink, `openat` returns `ELOOP` instead of following it.
 
 ### Security model
 
@@ -336,8 +339,9 @@ Without the post-validation step, a concurrent attacker could:
 - Replace `/home/user/allowed` with a symlink to `/etc/passwd`
 - The file open would follow the symlink and read the blocked path
 
-With `openat+O_NOFOLLOW`, Step 3 causes `ELOOP` — the open fails rather than
-following the swapped symlink.
+With `openat+O_NOFOLLOW`, Step 3 fails instead of following the swapped
+symlink — `ENOTDIR` (mapped to `errFilePathCannotBeUsed`) for intermediate
+components with `O_DIRECTORY`, or `ELOOP` for the final component.
 
 ### Related documents
 

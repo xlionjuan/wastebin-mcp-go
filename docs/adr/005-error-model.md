@@ -26,14 +26,15 @@ exact strings.
 Errors that carry **structured, programmatically-relevant** data (size and
 limit, extension, HTTP status, sandbox path, blocked component/prefix, the
 underlying OS error) are represented by typed errors so that `errors.As` can
-extract that data. Each typed error wraps the legacy sentinel it replaces and
-implements `Unwrap()` and `Is()`, so existing `errors.Is(err, errSentinel)`
-assertions keep working through the chain. `PathNotFoundError` and
-`PathPermissionError` additionally join the underlying OS error into `Unwrap()`
-(`errors.Join(sentinel, underlying)`), preserving `errors.Is(err,
-os.ErrNotExist)` / `errors.Is(err, os.ErrPermission)` matching that callers
-relied on before the refactor. Errors that carry no data remain sentinel errors
-used with `errors.Is`.
+extract that data. Each typed error implements `Unwrap()` directly (no
+redundant unexported `err` field or `Is()` methods) so `errors.Is(err,
+errSentinel)` keeps working through the standard unwrap chain.
+`PathNotFoundError` and `PathPermissionError` return
+`errors.Join(sentinel, e.Underlying)` from `Unwrap()`, preserving
+`errors.Is(err, os.ErrNotExist)` / `errors.Is(err, os.ErrPermission)` matching
+that callers relied on before the refactor. `HTTPError` shares a single
+`httpErrorSentinel(e.StatusCode)` helper between `Error()` and `Unwrap()`.
+Errors that carry no data remain sentinel errors used with `errors.Is`.
 
 Dynamic data that is **purely diagnostic** — response-body snippets, response
 path details, expiration values, redirect endpoints — is not given its own
@@ -51,7 +52,7 @@ describe it with `<placeholder>` markers.
 | `PathPermissionError` | `Underlying` | `errPathPermissionDenied` + `validateFilePath` |
 | `SandboxNoMatchError` | `Path` | `errSandboxTranslationNoMatch` + `readFileContent` |
 | `BlockedComponentError` | `Component` | `errBuiltinBlockedComponent` + wrapping sites |
-| `BlockedPrefixError` | `Prefix` | `errBuiltinBlockedPrefix` + `stageBuiltinBlocked` |
+| `BlockedPrefixError` | `Prefix` | `errBuiltinBlockedPrefix` + `validateFilePath` |
 | `HTTPError` | `StatusCode`, `Body` | `translateHTTPError` branches (403/413/422/unknown) |
 
 ### Unified wording — BREAKING
@@ -96,7 +97,7 @@ shape with `<placeholder>` markers instead of claiming exact strings.
   to the diagnostic values that the docs tables describe with `<placeholder>`
   markers.
 - `errors.Is` assertions against the legacy sentinels keep working through the
-  typed errors' `Unwrap()`/`Is()`.
+  typed errors' `Unwrap()`.
 - Errors that previously gave no next-step guidance now tell the agent what to
   do.
 - Docs describe a convention plus placeholders, so a wording tweak no longer
