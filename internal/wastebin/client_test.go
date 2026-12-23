@@ -19,6 +19,18 @@ import (
 	"testing"
 )
 
+func writeJSONPathResponse(t *testing.T, w http.ResponseWriter, path string) {
+	t.Helper()
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+
+	err := json.NewEncoder(w).Encode(map[string]string{"path": path})
+	if err != nil {
+		t.Errorf("failed to encode response: %v", err)
+	}
+}
+
 func TestCreatePaste_Success(t *testing.T) {
 	t.Parallel()
 
@@ -50,9 +62,7 @@ func TestCreatePaste_Success(t *testing.T) {
 			t.Errorf("expected extension 'go', got %v", req["extension"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/ABC123.go"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/ABC123.go")
 	}))
 	defer server.Close()
 
@@ -116,9 +126,7 @@ func TestCreatePaste_ExpirationParsed(t *testing.T) {
 		capturedExt = req["extension"]
 		capturedExpires = req["expires"]
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/EXP123"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/EXP123")
 	}))
 	defer server.Close()
 
@@ -335,9 +343,7 @@ func TestCreatePaste_ExpirationMax(t *testing.T) {
 
 		capturedExpires = req["expires"]
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/MAXEXP"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/MAXEXP")
 	}))
 	defer server.Close()
 
@@ -560,9 +566,7 @@ func TestCreatePaste_FileMode(t *testing.T) {
 			t.Errorf("expected extension 'txt', got %v", req["extension"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/XYZ789.txt"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/XYZ789.txt")
 	}))
 	defer server.Close()
 
@@ -625,9 +629,7 @@ func TestCreatePaste_FileMode_ExtensionOverride(t *testing.T) {
 			t.Errorf("expected extension 'go', got %v", req["extension"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/ABC.go"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/ABC.go")
 	}))
 	defer server.Close()
 
@@ -655,9 +657,7 @@ func TestCreatePaste_MarkdownRendered(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/MARKDOWN.md"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/MARKDOWN.md")
 	}))
 	defer server.Close()
 
@@ -693,9 +693,7 @@ func TestCreatePaste_MarkdownRendered_WithMarkdownExt(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/POST.markdown"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/POST.markdown")
 	}))
 	defer server.Close()
 
@@ -727,9 +725,7 @@ func TestCreatePaste_Hint(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/NOPATH"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/NOPATH")
 	}))
 	defer server.Close()
 
@@ -1064,9 +1060,7 @@ func TestCreatePaste_FileMode_SandboxTranslation(t *testing.T) {
 			t.Errorf("expected text 'translated content', got %v", req["text"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/TRANSLATED.txt"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/TRANSLATED.txt")
 	}))
 	defer server.Close()
 
@@ -1187,9 +1181,7 @@ func TestCreatePaste_FileMode_SandboxTranslation_Transparent(t *testing.T) {
 			t.Errorf("expected text 'transparent mode content', got %v", req["text"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/TRANSPARENT.txt"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/TRANSPARENT.txt")
 	}))
 	defer server.Close()
 
@@ -1310,9 +1302,7 @@ func TestCreatePaste_FileMode_SandboxTranslationWithoutFlag(t *testing.T) {
 			t.Errorf("expected text 'direct content', got %v", req["text"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/DIRECT.txt"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/DIRECT.txt")
 	}))
 	defer server.Close()
 
@@ -1574,9 +1564,7 @@ func TestCreatePaste_ExtensionDetectionFromFilePath(t *testing.T) {
 			t.Errorf("expected extension 'py' from file path, got %v", req["extension"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/SCRIPT.py"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/SCRIPT.py")
 	}))
 	defer server.Close()
 
@@ -1633,9 +1621,7 @@ func TestCreatePaste_HintFromFileModeNoExtension(t *testing.T) {
 			t.Errorf("expected extension to be omitted, got %v", ext)
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/DOCKERFILE"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/DOCKERFILE")
 	}))
 	defer server.Close()
 
@@ -1713,9 +1699,7 @@ func TestCreatePaste_MarkdownRenderedInFileMode(t *testing.T) {
 	}
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/README.md"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/README.md")
 	}))
 	defer server.Close()
 
@@ -2094,9 +2078,7 @@ func TestNewWastebinClient_RedirectFollowed(t *testing.T) {
 		}
 
 		// Final destination.
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/REDIRECTED"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/REDIRECTED")
 	}))
 	defer ts.Close()
 
@@ -2354,9 +2336,7 @@ func TestCreatePaste_PasswordOverHTTP(t *testing.T) {
 			t.Error("expected password in request body")
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/PASSWD"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/PASSWD")
 	}))
 	defer server.Close()
 
@@ -2437,9 +2417,7 @@ func TestCreatePaste_PasswordOverHTTP_NonLoopbackAllowedWithOverride(t *testing.
 			t.Error("expected password in request body")
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/PASSWD"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/PASSWD")
 	}))
 	defer server.Close()
 
@@ -2523,9 +2501,7 @@ func TestCreatePaste_InvalidExpiration(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/EXPIRED"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/EXPIRED")
 	}))
 	defer server.Close()
 
@@ -2621,9 +2597,7 @@ func TestCreatePaste_EmptyPathStringResponse(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": ""}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "")
 	}))
 	defer server.Close()
 
@@ -2664,9 +2638,7 @@ func TestCreatePaste_TitleInBody(t *testing.T) {
 
 		capturedTitle = req["title"]
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/TITLE"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/TITLE")
 	}))
 	defer server.Close()
 
@@ -2713,9 +2685,7 @@ func TestCreatePaste_BurnAfterReadingInBody(t *testing.T) {
 
 		capturedBurn = req["burn_after_reading"]
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/BURN"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/BURN")
 	}))
 	defer server.Close()
 
@@ -2762,9 +2732,7 @@ func TestCreatePaste_DefaultExpiresInBody(t *testing.T) {
 
 		capturedExpires = req["expires"]
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/EXP"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/EXP")
 	}))
 	defer server.Close()
 
@@ -2812,9 +2780,7 @@ func TestCreatePaste_TitleOmittedWhenNil(t *testing.T) {
 		_, hasTitleKey = req["title"]
 		capturedTitle = req["title"]
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/NOTITLE"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/NOTITLE")
 	}))
 	defer server.Close()
 
@@ -2874,9 +2840,7 @@ func TestCreatePaste_FileReadDisabled_AllowsContent(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/CONTENT"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/CONTENT")
 	}))
 	defer server.Close()
 
@@ -3091,9 +3055,7 @@ func TestCreatePaste_SymlinkSwapRace(t *testing.T) {
 			mu.Unlock()
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/RESULT.txt"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/RESULT.txt")
 	}))
 	defer server.Close()
 
@@ -3210,9 +3172,7 @@ func TestCreatePaste_SymlinkSwapRace_NoAllowedPaths(t *testing.T) {
 			mu.Unlock()
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/RESULT.txt"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/RESULT.txt")
 	}))
 	defer server.Close()
 
@@ -3325,9 +3285,7 @@ func TestCreatePaste_FileMode_PostReadSizeCheck_Race(t *testing.T) {
 			mu.Unlock()
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/RESULT.txt"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/RESULT.txt")
 	}))
 	defer server.Close()
 
@@ -3543,9 +3501,7 @@ func TestCreatePaste_MarkdownRendered_WithDotExtension(t *testing.T) {
 			t.Errorf("expected extension 'md' after normalization, got %v", req["extension"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/DOTMD.md"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/DOTMD.md")
 	}))
 	defer server.Close()
 
@@ -3592,9 +3548,7 @@ func TestCreatePaste_MarkdownRendered_WithUppercaseExtension(t *testing.T) {
 			t.Errorf("expected extension 'md' after normalization, got %v", req["extension"])
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/UCMD.md"}) //nolint:errcheck // Test helper OK
+		writeJSONPathResponse(t, w, "/UCMD.md")
 	}))
 	defer server.Close()
 

@@ -434,7 +434,11 @@ func TestRunCLIMode_DebugPath(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/ABCDEFG"}) //nolint:errcheck // Test helper OK
+
+		encodeErr := json.NewEncoder(w).Encode(map[string]string{"path": "/ABCDEFG"})
+		if encodeErr != nil {
+			t.Errorf("failed to encode response: %v", encodeErr)
+		}
 	}))
 	defer ts.Close()
 
@@ -474,7 +478,11 @@ func TestRunCLIModeWithTestServer(t *testing.T) {
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/ABCDEFG"}) //nolint:errcheck // Test helper OK
+
+		encodeErr := json.NewEncoder(w).Encode(map[string]string{"path": "/ABCDEFG"})
+		if encodeErr != nil {
+			t.Errorf("failed to encode response: %v", encodeErr)
+		}
 	}))
 	defer ts.Close()
 

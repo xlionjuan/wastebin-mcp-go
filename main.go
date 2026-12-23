@@ -56,40 +56,44 @@ func main() {
 // runCLI parses CLI arguments, executes the requested action, and returns an
 // exit code. It is a testable entry point that does not call os.Exit.
 func runCLI(args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		cfg, err := wastebin.ConfigFromEnv()
-		if err != nil {
-			//nolint:errcheck // best-effort write to stderr
-			fmt.Fprintf(stderr, "ERROR: %v\n", err)
-
-			return exitCodeMCPError
-		}
-
-		if cfg.Debug {
-			slog.SetLogLoggerLevel(slog.LevelDebug)
-		}
-
-		mcpStdin, err := prepareMCPStdin(os.Stdin, cfg)
-		if err != nil {
-			//nolint:errcheck // best-effort write to stderr
-			fmt.Fprintf(stderr, "ERROR: %v\n", err)
-
-			return exitCodeMCPError
-		}
-
-		err = runMCPMode(cfg, mcpStdin)
-		if err != nil {
-			slog.Error("MCP server error", "error", err)
-
-			return exitCodeMCPError
-		}
-
-		return exitCodeSuccess
+	if len(args) > 0 {
+		return runSubcommand(args[0], args[1:], stdout, stderr)
 	}
 
-	switch args[0] {
+	cfg, err := wastebin.ConfigFromEnv()
+	if err != nil {
+		//nolint:errcheck // best-effort write to stderr
+		fmt.Fprintf(stderr, "ERROR: %v\n", err)
+
+		return exitCodeMCPError
+	}
+
+	if cfg.Debug {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
+	}
+
+	mcpStdin, err := prepareMCPStdin(os.Stdin, cfg)
+	if err != nil {
+		//nolint:errcheck // best-effort write to stderr
+		fmt.Fprintf(stderr, "ERROR: %v\n", err)
+
+		return exitCodeMCPError
+	}
+
+	err = runMCPMode(cfg, mcpStdin)
+	if err != nil {
+		slog.Error("MCP server error", "error", err)
+
+		return exitCodeMCPError
+	}
+
+	return exitCodeSuccess
+}
+
+func runSubcommand(cmd string, args []string, stdout, stderr io.Writer) int {
+	switch cmd {
 	case "create":
-		err := runCreateCommand(args[1:], stdout)
+		err := runCreateCommand(args, stdout)
 		if err != nil {
 			//nolint:errcheck // best-effort write to stderr
 			fmt.Fprintf(stderr, "ERROR: %v\n\n", err)
@@ -104,7 +108,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "wastebin-mcp-go version %s (commit: %s, built: %s)\n", version, commit, date)
 	default:
 		//nolint:errcheck // best-effort write to stderr
-		fmt.Fprintf(stderr, "ERROR: unknown command or flag: %q\n\n", args[0])
+		fmt.Fprintf(stderr, "ERROR: unknown command or flag: %q\n\n", cmd)
 		printCLIHelp(stderr)
 
 		return exitCodeCLIError
