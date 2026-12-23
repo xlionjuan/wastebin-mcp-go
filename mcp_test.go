@@ -1188,7 +1188,11 @@ func TestNewCreatePasteHandler_Success(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		_ = json.NewEncoder(w).Encode(map[string]string{"path": "/ABC123.go"}) //nolint:errcheck // Test helper OK
+
+		encodeErr := json.NewEncoder(w).Encode(map[string]string{"path": "/ABC123.go"})
+		if encodeErr != nil {
+			t.Errorf("failed to encode response: %v", encodeErr)
+		}
 	}))
 	defer server.Close()
 
