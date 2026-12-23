@@ -16,6 +16,7 @@ configurable via environment variables:
 |---------|-------|
 | Request timeout | 30s |
 | TCP dial timeout | 10s |
+| TCP keep-alive | 30s |
 | TLS handshake timeout | 10s |
 | Response header timeout | 30s |
 | Idle connection timeout | 90s |
@@ -248,9 +249,12 @@ After this pre-resolution check, the path is then resolved via
 `filepath.EvalSymlinks` and `filepath.Clean`. This multi-layer approach
 prevents symlink-based bypass of the component blocklist. After validation
 passes, the file is opened using `openat(2)` with `O_NOFOLLOW`, walking every
-path component from a trusted root fd (`/`). This three-layer approach prevents
-TOCTOU symlink-swap attacks where a validated path is replaced with a symlink
-between validation and the actual file open.
+path component from a trusted root fd (`/`). Intermediate components are opened
+with `O_DIRECTORY` (rejecting non-directories, FIFOs, and intermediate symlinks
+with `ENOTDIR` without blocking), and the final component is opened with
+`O_NONBLOCK` (rejecting final symlinks with `ELOOP`). This three-layer
+approach prevents TOCTOU symlink-swap attacks where a validated path is
+replaced with a symlink between validation and the actual file open.
 
 **Validation flow:**
 
@@ -287,12 +291,12 @@ Reads the first 8 KB of the file and applies a content-based heuristic:
 0. **Magic-byte signature detection** (`hasBinarySignature`) — rejects files
    starting with known binary format signatures: PDF (`%PDF`), PNG (`\x89PNG`),
    ZIP (`PK\x03\x04` / `PK\x05\x06` / `PK\x07\x08`), GZip (`\x1f\x8b`), and
-   ELF (`\x7fELF`). This runs first, before UTF-8 validation, to catch binary
-   formats that happen to pass the other checks.
-1. Must be valid UTF-8 (`utf8.Valid`).
-2. No null bytes (`b == 0`).
-3. Control character ratio (characters `0x00-0x1F` excluding `\n`, `\r`, `\t`)
-   must be below 5%.
+   ELF (`\x7fELF`). This runs first to catch binary formats that happen to pass
+   the other checks.
+1. No null bytes (`b == 0`) in the first 8 KB.
+2. Control character ratio (characters `0x00-0x1F` excluding `\n`, `\r`, `\t`)
+   in the first 8 KB must be below 5%.
+3. Complete data must be valid UTF-8 (`utf8.Valid`).
 
 This rejects binary files and non-UTF-8 encodings (Big5, Shift-JIS, Latin-1),
 but accepts any text-like file regardless of file extension — Makefile,

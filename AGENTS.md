@@ -18,6 +18,10 @@ A Model Context Protocol (MCP) server providing paste creation via a Wastebin in
 | MCP tool parameters | [docs/MCP_TOOLS.md](docs/MCP_TOOLS.md) |
 | Issue tracker workflow | [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md) |
 | Triage labels | [docs/agents/triage-labels.md](docs/agents/triage-labels.md) |
+| Pull request workflow | [docs/agents/pull-requests.md](docs/agents/pull-requests.md) |
+| Verification gates | [docs/agents/verification.md](docs/agents/verification.md) |
+| OpenCode dispatch comments | [docs/agents/opencode-dispatch.md](docs/agents/opencode-dispatch.md) |
+| OpenCode in GitHub Actions | [docs/agents/opencode-github-actions.md](docs/agents/opencode-github-actions.md) |
 | Domain and ADR workflow | [docs/agents/domain.md](docs/agents/domain.md) |
 | Architecture decisions | [docs/adr/](docs/adr/) |
 
@@ -58,7 +62,7 @@ just vulncheck
 # Lint
 just lint
 
-# Check formatting (gofumpt / goimports / gci)
+# Check formatting (gofumpt / gofmt / gci)
 just fmt-check
 
 # Static analysis fallback (when golangci-lint is unavailable)
@@ -68,9 +72,9 @@ just vet
 just test-e2e
 ```
 
-> **Goroutine leak detection:** `main_test.go` and `internal/wastebin/main_test.go` run goleak in their respective test binaries. A leak in either package causes that package's test suite to exit with code -1. Use `go test -v ./...` to see leak output on stderr.
+> **Goroutine leak detection:** `main_test.go` and `internal/wastebin/main_test.go` run goleak in their respective test binaries. A leak causes root `main_test.go` to exit with code -1 and `internal/wastebin` (via `goleak.VerifyTestMain`) to exit with code 1. Use `go test -v ./...` to see leak output on stderr.
 >
-> **E2E test env vars:** `E2E_MCP_BINARY` (set to skip per-test rebuild of the MCP binary) and `E2E_RAW_RETRIEVAL_WARN` (set to `true` to downgrade expired-paste failures to warnings for local runs). Both are optional.
+> **E2E test env vars:** `E2E_MCP_BINARY` (set to skip the package-level build of the MCP binary) and `E2E_RAW_RETRIEVAL_WARN` (set to `true` to downgrade raw-retrieval failures (e.g. expired pastes) to warnings for local runs). Both are optional.
 
 ### Editing
 
@@ -111,7 +115,7 @@ Never manually install Go. Run `which go` before any Go command. If `which go` f
 - `just verify` covers build, vet, lint, test (with race driver), mod tidy, and formatting. It mirrors the non-E2E CI pipeline.
 - After adding or changing MCP tool schemas, verify schema construction with `mcp_test.go` and `schema_test.go` (automated tests covering dynamic schema) in addition to `just verify`.
 - Pure documentation changes (`.md` files only) do not require `just verify`.
-- **CLI testability caveat:** `runCLIMode` writes JSON output directly to `os.Stdout`, not through a caller-provided `io.Writer`, so it cannot be cleanly unit-tested for output capture. Base schema/response coverage lives in `mcp_test.go` and `schema_test.go`.
+- **CLI testability:** `runCLIMode` accepts a `stdout io.Writer`, so `cli_test.go` and `main_test.go` capture and assert CLI JSON output directly. Base schema/response coverage lives in `mcp_test.go` and `schema_test.go`.
 
 ## GitHub and PR Work
 

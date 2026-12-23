@@ -447,8 +447,11 @@ out-of-the-box experience without requiring mandatory allowlist configuration.
   via `EvalSymlinks` and `Clean` for the allowlist and blocklist checks, with
   the component check repeated on the resolved path for defense in depth.
   (3) The actual file open uses `openat(2)` with `O_NOFOLLOW`, walking every
-  path component from a trusted root fd (`/`). This prevents TOCTOU
-  symlink-swap attacks where a validated path is replaced with a symlink
+  path component from a trusted root fd (`/`). Intermediate components are
+  opened with `O_DIRECTORY` (preventing blocking on FIFOs and rejecting
+  intermediate symlinks with `ENOTDIR`), and the final component is opened
+  with `O_NONBLOCK` (rejecting final symlinks with `ELOOP`). This prevents
+  TOCTOU symlink-swap attacks where a validated path is replaced with a symlink
   between validation and the file open.
 - **Binary detection** — files are checked for valid UTF-8 and control
   character ratio; binary and non-UTF-8 files are rejected.
@@ -523,10 +526,13 @@ reconstructing the retrieval commands.
   session starter — `initialize`, `server/discover`, or any request carrying
   the stateless protocol metadata in `params._meta` (protocol version
   `2026-07-28`); non-MCP input causes immediate exit. The first-line transport
-  bound is `WASTEBIN_MCP_MAX_CONTENT_SIZE` (capped at 256 MiB) plus a 64 KiB
-  JSON envelope/escaping allowance, so a first-request `tools/call` carrying
-  content up to the configured limit passes the gate under typical JSON
-  escaping; content requiring heavy escaping (many quotes, control characters,
-  or HTML metacharacters) expands the wire representation and lowers the
-  effective first-call content ceiling (see [Installation](INSTALL.md))
+  bound is `min(WASTEBIN_MCP_MAX_CONTENT_SIZE + 64 KiB, 16 MiB)` (capped at
+  `mcp.DefaultMaxLineLength` = 16 MiB to match `go-sdk`'s stdio `IOTransport`
+  frame limit), so a first-request `tools/call` carrying content up to the
+  configured limit (subject to the 16 MiB stdio line cap) passes the gate under
+  typical JSON escaping; `WASTEBIN_MCP_MAX_CONTENT_SIZE` up to 256 MiB still
+  applies to `file_path` and CLI modes. Content requiring heavy escaping (many
+  quotes, control characters, or HTML metacharacters) expands the wire
+  representation and lowers the effective first-call content ceiling (see
+  [Installation](INSTALL.md))
 - **SDK**: `github.com/modelcontextprotocol/go-sdk`

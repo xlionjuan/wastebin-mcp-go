@@ -48,5 +48,5 @@ jobs:
       - name: golangci-lint
         run: just lint
 
-      - name: Check formatting (gofumpt / goimports / gci)
+      - name: Check formatting (gofumpt / gofmt / gci)
         run: just fmt-check
