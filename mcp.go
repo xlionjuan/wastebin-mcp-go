@@ -60,19 +60,14 @@ const (
 	mcpMethodDiscover   = "server/discover"
 )
 
-// metaKeyProtocolVersion is the per-request metadata key that marks a request
-// as following the stateless (>= 2026-07-28) protocol (SEP-2575). It mirrors
-// mcp.MetaKeyProtocolVersion in the go-sdk, which the server uses to detect
-// stateless requests.
-const metaKeyProtocolVersion = "io.modelcontextprotocol/protocolVersion"
-
 // mcpFirstMessageEnvelopeAllowance is the headroom added to the configured max
 // paste content size when bounding the first line of stdin. It covers the
 // JSON-RPC envelope (method, id, params._meta, tool arguments) and typical JSON
 // escaping of the embedded content, so a first-request tools/call carrying
-// content up to WASTEBIN_MCP_MAX_CONTENT_SIZE passes the transport gate. The
-// gate is a bounded-read guard, not a content validator; full content and
-// metadata validation is left to the MCP SDK and the paste handler.
+// content up to WASTEBIN_MCP_MAX_CONTENT_SIZE passes the transport gate (up to
+// the MCP SDK's 16 MiB stdio line limit). The gate is a bounded-read guard, not
+// a content validator; full content and metadata validation is left to the MCP
+// SDK and the paste handler.
 const mcpFirstMessageEnvelopeAllowance = 64 << 10 // 64 KiB
 
 var (
@@ -87,13 +82,13 @@ var (
 
 // mcpFirstMessageMaxBytes returns the maximum wire size, in bytes, of the
 // first line of stdin (the MCP session starter), excluding its trailing
-// newline. It is derived from the configured max paste content size so that a
-// first-request tools/call carrying content up to WASTEBIN_MCP_MAX_CONTENT_SIZE
-// is admitted once the JSON-RPC envelope and JSON escaping are included. The
-// configured size is validated against wastebin.MaxContentSizeLimit before the
-// int conversion and the 64 KiB allowance addition, so the arithmetic cannot
-// overflow on any supported platform (including 32-bit int targets). Heavy
-// escaping (quotes, control characters, HTML metacharacters) expands the wire
+// newline. It is derived from the configured max paste content size plus the
+// 64 KiB envelope allowance, capped at mcp.DefaultMaxLineLength (16 MiB) to
+// match the SDK's stdio IOTransport frame limit. The configured size is
+// validated against wastebin.MaxContentSizeLimit (256 MiB, which still applies
+// to file_path and CLI modes) before the int conversion and allowance addition,
+// so the arithmetic cannot overflow on any supported platform. Heavy escaping
+// (quotes, control characters, HTML metacharacters) expands the wire
 // representation and lowers the effective first-call content ceiling; see
 // docs/INSTALL.md.
 func mcpFirstMessageMaxBytes(cfg *wastebin.Config) (int, error) {
@@ -116,7 +111,7 @@ func mcpFirstMessageMaxBytes(cfg *wastebin.Config) (int, error) {
 	// maxSize is in [1, wastebin.MaxContentSizeLimit], a range far below the
 	// int limits on every supported platform, so the conversion and the
 	// allowance addition cannot overflow.
-	return int(maxSize) + mcpFirstMessageEnvelopeAllowance, nil
+	return min(int(maxSize)+mcpFirstMessageEnvelopeAllowance, mcp.DefaultMaxLineLength), nil
 }
 
 // prepareMCPStdin reads the first line of stdin to verify it starts a valid
@@ -159,10 +154,9 @@ const mcpFirstMessageReadChunkSize = 32 << 10 // 32 KiB
 // oversized first line is rejected without buffering the entire line. A line
 // without a trailing newline is accepted when it ends at EOF; content
 // validation is done by prepareMCPStdin.
-//
-//nolint:gocognit // Bounded incremental read loop with many edge-case branches
 func readFirstLine(stdin io.Reader, maxBytes int) ([]byte, []byte, error) {
-	line := make([]byte, 0, mcpFirstMessageReadChunkSize)
+	var line []byte
+
 	buf := make([]byte, mcpFirstMessageReadChunkSize)
 
 	for {
@@ -170,31 +164,28 @@ func readFirstLine(stdin io.Reader, maxBytes int) ([]byte, []byte, error) {
 
 		num, err := stdin.Read(buf[:want])
 		if num > 0 {
-			for i := range num {
-				if buf[i] == '\n' {
-					return append(line, '\n'), append([]byte(nil), buf[i+1:num]...), nil
-				}
+			chunk := buf[:num]
+			if idx := bytes.IndexByte(chunk, '\n'); idx >= 0 {
+				line = append(line, chunk[:idx+1]...)
 
-				line = append(line, buf[i])
-				if len(line) > maxBytes {
-					return nil, nil, errInvalidMCPFirstMessage
-				}
+				return line, bytes.Clone(chunk[idx+1:]), nil
 			}
-		}
 
-		if num == 0 && err == nil {
-			return nil, nil, errInvalidMCPFirstMessage
+			line = append(line, chunk...)
+			if len(line) > maxBytes {
+				return nil, nil, errInvalidMCPFirstMessage
+			}
 		}
 
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if len(line) > 0 {
-					return line, nil, nil
-				}
-
-				return nil, nil, errInvalidMCPFirstMessage
+			if errors.Is(err, io.EOF) && len(line) > 0 {
+				return line, nil, nil
 			}
 
+			return nil, nil, errInvalidMCPFirstMessage
+		}
+
+		if num == 0 {
 			return nil, nil, errInvalidMCPFirstMessage
 		}
 	}
@@ -252,7 +243,7 @@ func (m mcpFirstMessage) hasStatelessProtocolMeta() bool {
 		return false
 	}
 
-	_, ok := params.Meta[metaKeyProtocolVersion]
+	_, ok := params.Meta[mcp.MetaKeyProtocolVersion]
 
 	return ok
 }
