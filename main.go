@@ -50,12 +50,12 @@ type CLIFlags struct {
 }
 
 func main() {
-	os.Exit(runCLI(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 // runCLI parses CLI arguments, executes the requested action, and returns an
 // exit code. It is a testable entry point that does not call os.Exit.
-func runCLI(args []string, stdout, stderr io.Writer) int {
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		return runSubcommand(args[0], args[1:], stdout, stderr)
 	}
@@ -72,7 +72,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		slog.SetLogLoggerLevel(slog.LevelDebug)
 	}
 
-	mcpStdin, err := prepareMCPStdin(os.Stdin, cfg)
+	mcpStdin, err := prepareMCPStdin(stdin, cfg)
 	if err != nil {
 		//nolint:errcheck // best-effort write to stderr
 		fmt.Fprintf(stderr, "ERROR: %v\n", err)
@@ -80,7 +80,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return exitCodeMCPError
 	}
 
-	err = runMCPMode(cfg, mcpStdin)
+	err = runMCPMode(cfg, mcpStdin, stdout)
 	if err != nil {
 		slog.Error("MCP server error", "error", err)
 
@@ -169,7 +169,7 @@ func parseCreateFlags(args []string) (*CLIFlags, error) {
 
 // runCreateCommand parses the create subcommand arguments, validates them, and
 // executes the paste creation flow. It returns an error if validation fails or
-// execution fails. The stdout writer is used for help-text output.
+// execution fails. The stdout writer is used for help-text and JSON output.
 func runCreateCommand(args []string, stdout io.Writer) error {
 	flags, err := parseCreateFlags(args)
 	if err != nil {
@@ -186,5 +186,5 @@ func runCreateCommand(args []string, stdout io.Writer) error {
 		return errMissingContentOrFile
 	}
 
-	return runCLIMode(flags)
+	return runCLIMode(flags, stdout)
 }

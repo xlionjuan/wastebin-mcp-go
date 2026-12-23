@@ -15,68 +15,45 @@ import (
 	"strings"
 )
 
-// Handler implements the PasteCreator interface by orchestrating the
-// create-paste pipeline: resolveContent, checkContentSize, parseExpires,
-// buildRequest, sendRequest, buildResponse.
-type Handler struct {
-	baseURL    *url.URL
-	httpClient *http.Client
-	config     *Config
-	postURL    string
-}
-
-// NewHandler creates a Handler with the given configuration.
-func NewHandler(cfg *Config) (*Handler, error) {
-	baseURL, err := validateServerURL(cfg)
+// CreatePaste orchestrates the full create-paste pipeline: resolveContent,
+// checkContentSize, parseExpires, buildRequest, sendRequest,
+// buildPasteResponse.
+func (c *WastebinClient) CreatePaste(ctx context.Context, args *CreatePasteArgs) (*PasteResponse, error) {
+	content, ext, err := c.resolveContent(args)
 	if err != nil {
 		return nil, err
 	}
 
-	return &Handler{
-		baseURL:    baseURL,
-		httpClient: newHTTPClient(),
-		config:     cfg,
-		postURL:    baseURL.JoinPath("/").String(),
-	}, nil
-}
-
-// CreatePaste implements PasteCreator. It orchestrates the full pipeline.
-func (h *Handler) CreatePaste(ctx context.Context, args *CreatePasteArgs) (*PasteResponse, error) {
-	content, ext, err := h.resolveContent(args)
+	err = checkContentSize(content, c.config.MaxContentSize)
 	if err != nil {
 		return nil, err
 	}
 
-	err = checkContentSize(content, h.config.MaxContentSize)
+	expires, err := parseExpires(args.Expires, c.config.DefaultExpires)
 	if err != nil {
 		return nil, err
 	}
 
-	expires, err := parseExpires(args.Expires, h.config.DefaultExpires)
+	bodyBytes, err := c.buildRequest(args, content, ext, expires)
 	if err != nil {
 		return nil, err
 	}
 
-	bodyBytes, err := h.buildRequest(args, content, ext, expires)
-	if err != nil {
-		return nil, err
-	}
-
-	wastebinResp, err := h.sendRequest(ctx, bodyBytes)
+	wastebinResp, err := c.sendRequest(ctx, bodyBytes)
 	if err != nil {
 		return nil, err
 	}
 
 	passwordSet := args.Password != nil && *args.Password != ""
 
-	return buildPasteResponse(h.baseURL, wastebinResp.Path, ext, passwordSet), nil
+	return buildPasteResponse(c.baseURL, wastebinResp.Path, ext, passwordSet), nil
 }
 
 // resolveContent validates args and resolves paste content from either content
 // mode or file mode.
 //
 //nolint:nonamedreturns // content and ext are both string — named disambiguates
-func (h *Handler) resolveContent(args *CreatePasteArgs) (content, ext string, err error) {
+func (c *WastebinClient) resolveContent(args *CreatePasteArgs) (content, ext string, err error) {
 	if args.Content != nil && args.FilePath != nil {
 		return "", "", errBothContentAndFilePath
 	}
@@ -85,7 +62,7 @@ func (h *Handler) resolveContent(args *CreatePasteArgs) (content, ext string, er
 		return "", "", errNeitherContentNorFilePath
 	}
 
-	if args.FilePath != nil && !h.config.FileReadEnabled {
+	if args.FilePath != nil && !c.config.FileReadEnabled {
 		return "", "", errFileReadDisabled
 	}
 
@@ -94,14 +71,14 @@ func (h *Handler) resolveContent(args *CreatePasteArgs) (content, ext string, er
 	}
 
 	if args.FilePath != nil {
-		return h.readFileContent(*args.FilePath, args.TranslateSandboxPath, args.Extension)
+		return c.readFileContent(*args.FilePath, args.TranslateSandboxPath, args.Extension)
 	}
 
 	return resolveContentMode(args)
 }
 
 // buildRequest assembles the HTTP request body for the Wastebin API.
-func (h *Handler) buildRequest(args *CreatePasteArgs, content, ext string, expires int) ([]byte, error) {
+func (c *WastebinClient) buildRequest(args *CreatePasteArgs, content, ext string, expires int) ([]byte, error) {
 	reqBody := wastebinRequest{
 		Text:      content,
 		Extension: ext,
@@ -123,8 +100,8 @@ func (h *Handler) buildRequest(args *CreatePasteArgs, content, ext string, expir
 
 		reqBody.Password = *args.Password
 
-		if h.baseURL.Scheme == schemeHTTP {
-			if !isLoopbackHost(h.baseURL.Host) && !h.config.AllowInsecurePassword {
+		if c.baseURL.Scheme == schemeHTTP {
+			if !isLoopbackHost(c.baseURL.Host) && !c.config.AllowInsecurePassword {
 				return nil, errPasswordOverHTTP
 			}
 
@@ -144,17 +121,17 @@ func (h *Handler) buildRequest(args *CreatePasteArgs, content, ext string, expir
 // response, including error translation and response validation.
 //
 //nolint:funlen // Sequential request/response pipeline; inlining keeps error contexts local
-func (h *Handler) sendRequest(ctx context.Context, bodyBytes []byte) (*wastebinResponse, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.postURL, bytes.NewReader(bodyBytes))
+func (c *WastebinClient) sendRequest(ctx context.Context, bodyBytes []byte) (*wastebinResponse, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.postURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request; ask the user to check the request parameters: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
 
-	slog.Debug("sending paste to Wastebin", "url", h.postURL, "size", len(bodyBytes))
+	slog.Debug("sending paste to Wastebin", "url", c.postURL, "size", len(bodyBytes))
 
-	resp, err := h.httpClient.Do(req)
+	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		if isDNSError(err) {
 			return nil, fmt.Errorf("cannot resolve the server hostname; "+
@@ -229,33 +206,31 @@ func wrapFilePathCannotBeUsed(underlying error) error {
 // translation, path validation, text detection, and extension detection.
 //
 //nolint:cyclop,funlen,gocognit,gocyclo,nonamedreturns // Security pipeline; named returns disambiguate strings
-func (h *Handler) readFileContent(
-	filePath string, translateSandboxPath *bool, extArg *string,
+func (c *WastebinClient) readFileContent(
+	filePath string, translateSandboxPathArg *bool, extArg *string,
 ) (content, ext string, err error) {
 	resolvedPath := filePath
 
 	// 1. Sandbox path translation (if applicable).
-	if translateSandboxPath != nil && *translateSandboxPath && len(h.config.SandboxMounts) == 0 {
+	if translateSandboxPathArg != nil && *translateSandboxPathArg && len(c.config.SandboxMounts) == 0 {
 		return "", "", errSandboxTranslationNoMounts
 	}
 
-	if shouldTranslateSandboxPath(h.config, translateSandboxPath) {
+	if shouldTranslateSandboxPath(c.config, translateSandboxPathArg) {
 		if hasPathTraversal(resolvedPath) {
 			return "", "", errPathTraversal
 		}
 
-		if reason, blocked := hasComponentBlocked(resolvedPath); blocked && !h.config.DisableBuiltinBlocklist {
+		if reason, blocked := hasComponentBlocked(resolvedPath); blocked && !c.config.DisableBuiltinBlocklist {
 			return "", "", newBlockedComponentError(reason)
 		}
 
-		translator := NewTranslator(h.config.SandboxMounts)
-
-		translated, ok := translator.Translate(resolvedPath)
+		translated, ok := translateSandboxPath(c.config.SandboxMounts, resolvedPath)
 		if !ok {
 			return "", "", newSandboxNoMatchError(filePath)
 		}
 
-		if !isUnderMountHost(translated, h.config.SandboxMounts) {
+		if !isUnderMountHost(translated, c.config.SandboxMounts) {
 			return "", "", errPathTraversal
 		}
 
@@ -264,14 +239,14 @@ func (h *Handler) readFileContent(
 	}
 
 	// 2. Validate path through the six-stage pipeline.
-	resolvedPath, err = validateFilePath(resolvedPath, h.config)
+	resolvedPath, err = validateFilePath(resolvedPath, c.config)
 	if err != nil {
 		return "", "", err
 	}
 
 	// 3. Open via fd-based symlink-safe traversal, stat the fd, and read
 	//    through LimitReader.
-	file, openErr := openFileResolved(resolvedPath, h.config.AllowedPaths)
+	file, openErr := openFileResolved(resolvedPath, c.config.AllowedPaths)
 	if openErr != nil {
 		return "", "", wrapFilePathCannotBeUsed(openErr)
 	}
@@ -286,17 +261,17 @@ func (h *Handler) readFileContent(
 		return "", "", errFilePathCannotBeUsed
 	}
 
-	if fi.Size() > h.config.MaxContentSize {
-		return "", "", newContentTooLargeError(fi.Size(), h.config.MaxContentSize)
+	if fi.Size() > c.config.MaxContentSize {
+		return "", "", newContentTooLargeError(fi.Size(), c.config.MaxContentSize)
 	}
 
-	data, readErr := io.ReadAll(io.LimitReader(file, h.config.MaxContentSize+1))
+	data, readErr := io.ReadAll(io.LimitReader(file, c.config.MaxContentSize+1))
 	if readErr != nil {
 		return "", "", wrapFilePathCannotBeUsed(readErr)
 	}
 
-	if int64(len(data)) > h.config.MaxContentSize {
-		return "", "", newContentTooLargeError(int64(len(data)), h.config.MaxContentSize)
+	if int64(len(data)) > c.config.MaxContentSize {
+		return "", "", newContentTooLargeError(int64(len(data)), c.config.MaxContentSize)
 	}
 
 	if !IsLikelyText(data) {

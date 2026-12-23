@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -363,7 +364,7 @@ func TestRunCLIMode_RejectsSandboxTranslationEnv(t *testing.T) {
 	t.Setenv("WASTEBIN_MCP_SANDBOX_MOUNTS", "")
 	t.Setenv("WASTEBIN_MCP_SANDBOX_TRANSPARENT", "true")
 
-	err := runCLIMode(&CLIFlags{Content: "test"})
+	err := runCLIMode(&CLIFlags{Content: "test"}, io.Discard)
 	if err == nil {
 		t.Fatal("expected error when a sandbox translation env var is set in CLI mode")
 	}
@@ -382,7 +383,7 @@ func TestRunCLIMode_CreatePasteError(t *testing.T) {
 
 	t.Setenv("WASTEBIN_SERVER_URL", ts.URL)
 
-	err := runCLIMode(&CLIFlags{Content: "test"})
+	err := runCLIMode(&CLIFlags{Content: "test"}, io.Discard)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -396,7 +397,7 @@ func TestRunCLIMode_ClientError(t *testing.T) {
 	// URL with unsupported scheme passes ConfigFromEnv but fails NewWastebinClient.
 	t.Setenv("WASTEBIN_SERVER_URL", "ftp://server")
 
-	err := runCLIMode(&CLIFlags{Content: "test"})
+	err := runCLIMode(&CLIFlags{Content: "test"}, io.Discard)
 	if err == nil {
 		t.Fatal("expected error")
 	}
@@ -411,7 +412,7 @@ func TestRunCLIMode_ConfigError(t *testing.T) {
 	// Ensure any previously set env var is cleared.
 	t.Setenv("WASTEBIN_SERVER_URL", "")
 
-	err := runCLIMode(&CLIFlags{Content: "test"})
+	err := runCLIMode(&CLIFlags{Content: "test"}, io.Discard)
 	if err == nil {
 		t.Fatal("expected error for missing server URL")
 	}
@@ -444,9 +445,30 @@ func TestRunCLIMode_DebugPath(t *testing.T) {
 
 	t.Setenv("WASTEBIN_SERVER_URL", ts.URL)
 
-	err := runCLIMode(&CLIFlags{Content: "hello", Debug: true})
+	var stdout bytes.Buffer
+
+	err := runCLIMode(&CLIFlags{Content: "hello", Debug: true}, &stdout)
 	if err != nil {
 		t.Fatalf("runCLIMode failed: %v", err)
+	}
+
+	var got map[string]string
+
+	unmarshalErr := json.Unmarshal(stdout.Bytes(), &got)
+	if unmarshalErr != nil {
+		t.Fatalf("expected valid JSON on stdout, got %q: %v", stdout.String(), unmarshalErr)
+	}
+
+	want := map[string]string{
+		"hostname": ts.URL,
+		"id":       "ABCDEFG",
+		"url":      "/ABCDEFG",
+		"raw":      "/raw/ABCDEFG",
+	}
+	for k, wantVal := range want {
+		if got[k] != wantVal {
+			t.Errorf("stdout JSON[%q] = %q, want %q", k, got[k], wantVal)
+		}
 	}
 }
 
@@ -489,8 +511,29 @@ func TestRunCLIModeWithTestServer(t *testing.T) {
 	t.Setenv("WASTEBIN_SERVER_URL", ts.URL)
 	t.Setenv("DEBUG", "false")
 
-	err := runCLIMode(&CLIFlags{Content: "hello"})
+	var stdout bytes.Buffer
+
+	err := runCLIMode(&CLIFlags{Content: "hello"}, &stdout)
 	if err != nil {
 		t.Fatalf("runCLIMode failed: %v", err)
+	}
+
+	var got map[string]string
+
+	unmarshalErr := json.Unmarshal(stdout.Bytes(), &got)
+	if unmarshalErr != nil {
+		t.Fatalf("expected valid JSON on stdout, got %q: %v", stdout.String(), unmarshalErr)
+	}
+
+	want := map[string]string{
+		"hostname": ts.URL,
+		"id":       "ABCDEFG",
+		"url":      "/ABCDEFG",
+		"raw":      "/raw/ABCDEFG",
+	}
+	for k, wantVal := range want {
+		if got[k] != wantVal {
+			t.Errorf("stdout JSON[%q] = %q, want %q", k, got[k], wantVal)
+		}
 	}
 }

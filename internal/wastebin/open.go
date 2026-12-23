@@ -50,7 +50,9 @@ func openFileFromRoot(resolvedPath string, allowedPaths []string) (*os.File, err
 	defer root.Close() //nolint:errcheck // Read-only directory; close error non-critical
 
 	// Walk every component from / to the resolved path with openat+O_NOFOLLOW.
-	// Any intermediate symlink swap causes ELOOP instead of following.
+	// Any symlink swap causes openat to fail (ENOTDIR for intermediate
+	// components with O_DIRECTORY on Linux, ELOOP for the final component)
+	// instead of following.
 	relFromRoot := strings.TrimPrefix(resolvedPath, "/")
 
 	return openRelNoFollow(root, relFromRoot)
@@ -61,8 +63,10 @@ func openFileFromRoot(resolvedPath string, allowedPaths []string) (*os.File, err
 // are opened with O_DIRECTORY so non-directories (including FIFOs) fail
 // atomically with ENOTDIR without blocking; the final component is opened with
 // O_NONBLOCK and verified to be a regular file before being returned as an
-// *os.File.  If any component is a symlink (or is replaced by one concurrently)
-// the call fails with ELOOP instead of following it.
+// *os.File.  On Linux, if an intermediate component is a symlink (or is
+// replaced by one concurrently), openat with O_NOFOLLOW|O_DIRECTORY fails with
+// ENOTDIR (mapped to errFilePathCannotBeUsed); if the final component is a
+// symlink, it fails with ELOOP instead of following it.
 func openRelNoFollow(dir *os.File, relPath string) (*os.File, error) {
 	parts := splitPath(relPath)
 	if len(parts) == 0 {

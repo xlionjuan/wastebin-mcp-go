@@ -86,6 +86,19 @@ func isAllowedPath(resolvedPath string, allowedPaths []string) bool {
 	return false
 }
 
+// matchBuiltinPrefix reports whether cleaned (a filepath.Clean'd absolute path)
+// matches or lies under one of builtinBlockedPrefixes.
+func matchBuiltinPrefix(cleaned string) (string, bool) {
+	for _, prefix := range builtinBlockedPrefixes {
+		prefix = filepath.Clean(prefix)
+		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+string(filepath.Separator)) {
+			return prefix, true
+		}
+	}
+
+	return "", false
+}
+
 // isBuiltinBlocked checks the resolved path against the built-in blocklist.
 // It checks both absolute path prefixes (Stage 3a) and path components (Stage 3b).
 // Returns (reason, true) if blocked, ("", false) if not blocked.
@@ -93,11 +106,8 @@ func isBuiltinBlocked(resolvedPath string) (string, bool) {
 	cleaned := filepath.Clean(resolvedPath)
 
 	// Stage 3a: Absolute path prefix match.
-	for _, prefix := range builtinBlockedPrefixes {
-		prefix = filepath.Clean(prefix)
-		if cleaned == prefix || strings.HasPrefix(cleaned, prefix+string(filepath.Separator)) {
-			return prefix, true
-		}
+	if prefix, blocked := matchBuiltinPrefix(cleaned); blocked {
+		return prefix, true
 	}
 
 	// Stage 3b: Path component match.
@@ -143,73 +153,6 @@ func isUserBlocked(resolvedPath string, userBlockedPaths []blockedPathEntry) (st
 }
 
 // ──────────────────────────────────────────────
-// Blocklist pipeline types
-// ──────────────────────────────────────────────
-
-// Stage is a composable path validation or transformation step.
-type Stage func(path string) (string, error)
-
-// BlocklistStages holds the optional builtin blocklist validation stages.
-// When the builtin blocklist is disabled, all fields are nil and the
-// corresponding checks are skipped without branching in the validation code.
-type BlocklistStages struct {
-	rawComponent      Stage // Stage 1b: pre-resolution component check
-	resolvedComponent Stage // Stage 2/3b: post-resolution component-only check
-	builtinFull       Stage // Stage 3: post-resolution prefix + component check
-}
-
-// newBlocklistStages creates blocklist stages from the disable flag.
-// This is the only place DisableBuiltinBlocklist is consumed.
-func newBlocklistStages(disabled bool) BlocklistStages {
-	if disabled {
-		return BlocklistStages{}
-	}
-
-	return BlocklistStages{
-		rawComponent:      stageRawComponentBlocked,
-		resolvedComponent: stageResolvedComponentBlocked,
-		builtinFull:       stageBuiltinBlocked,
-	}
-}
-
-// stageRawComponentBlocked checks the normalized raw path for blocked
-// components. Used as Stage 1b (pre-resolution).
-func stageRawComponentBlocked(path string) (string, error) {
-	if reason, blocked := hasComponentBlockedIn(normalizePath(path), builtinBlockedComponents); blocked {
-		return "", newBlockedComponentError(reason)
-	}
-
-	return path, nil
-}
-
-// stageResolvedComponentBlocked checks the cleaned resolved path for blocked
-// components. Used as the component check inside ALLOWED_PATHS (Stage 2).
-func stageResolvedComponentBlocked(path string) (string, error) {
-	if reason, blocked := hasComponentBlockedIn(filepath.Clean(path), builtinBlockedComponents); blocked {
-		return "", newBlockedComponentError(reason)
-	}
-
-	return path, nil
-}
-
-// stageBuiltinBlocked checks the resolved path against the full builtin
-// blocklist (prefixes + components). Used as Stage 3.
-func stageBuiltinBlocked(path string) (string, error) {
-	reason, blocked := isBuiltinBlocked(path)
-	if !blocked {
-		return path, nil
-	}
-
-	for _, prefix := range builtinBlockedPrefixes {
-		if reason == filepath.Clean(prefix) {
-			return "", newBlockedPrefixError(reason)
-		}
-	}
-
-	return "", newBlockedComponentError(reason)
-}
-
-// ──────────────────────────────────────────────
 // validateFilePath
 // ──────────────────────────────────────────────
 
@@ -236,10 +179,6 @@ func stageBuiltinBlocked(path string) (string, error) {
 //
 //nolint:cyclop,funlen,gocognit,gocyclo,nonamedreturns // Six-stage security pipeline; named returns improve clarity
 func validateFilePath(rawPath string, cfg *Config) (resolvedPath string, err error) {
-	// Build blocklist stages from config. DisableBuiltinBlocklist is consumed
-	// here — the stages are either present or absent.
-	blk := newBlocklistStages(cfg.DisableBuiltinBlocklist)
-
 	// Stage 1a: Path traversal detection on the raw input.
 	if hasPathTraversal(rawPath) {
 		return "", errPathTraversal
@@ -248,10 +187,9 @@ func validateFilePath(rawPath string, cfg *Config) (resolvedPath string, err err
 	// Stage 1b: Sensitive component detection on the raw input, before
 	// symlink resolution. This catches symlinked blocked components
 	// (e.g. .ssh -> realssh) that would disappear after resolution.
-	if blk.rawComponent != nil {
-		_, err = blk.rawComponent(rawPath)
-		if err != nil {
-			return "", err
+	if !cfg.DisableBuiltinBlocklist {
+		if reason, blocked := hasComponentBlocked(rawPath); blocked {
+			return "", newBlockedComponentError(reason)
 		}
 	}
 
@@ -317,10 +255,9 @@ func validateFilePath(rawPath string, cfg *Config) (resolvedPath string, err err
 
 		// ALLOWED_PATHS bypasses the prefix blocklist and user blocklist,
 		// but not the sensitive component blocklist.
-		if blk.resolvedComponent != nil {
-			_, err = blk.resolvedComponent(resolvedPath)
-			if err != nil {
-				return "", err
+		if !cfg.DisableBuiltinBlocklist {
+			if reason, blocked := hasComponentBlockedIn(resolvedPath, builtinBlockedComponents); blocked {
+				return "", newBlockedComponentError(reason)
 			}
 		}
 
@@ -328,10 +265,13 @@ func validateFilePath(rawPath string, cfg *Config) (resolvedPath string, err err
 	}
 
 	// Stage 3: BUILT-IN BLOCKLIST.
-	if blk.builtinFull != nil {
-		_, err = blk.builtinFull(resolvedPath)
-		if err != nil {
-			return "", err
+	if !cfg.DisableBuiltinBlocklist {
+		if prefix, blocked := matchBuiltinPrefix(resolvedPath); blocked {
+			return "", newBlockedPrefixError(prefix)
+		}
+
+		if reason, blocked := hasComponentBlockedIn(resolvedPath, builtinBlockedComponents); blocked {
+			return "", newBlockedComponentError(reason)
 		}
 	}
 

@@ -241,9 +241,9 @@ func TestSendRequest_DNSError(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://nonexistent.example.invalid"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -262,9 +262,9 @@ func TestSendRequest_ConnectionRefused(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://127.0.0.1:1"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -277,15 +277,15 @@ func TestSendRequest_ConnectionRefused(t *testing.T) {
 	}
 }
 
-func TestNewHandler_Valid(t *testing.T) {
+func TestNewWastebinClient_Valid(t *testing.T) {
 	t.Parallel()
 
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://localhost:8080"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	if h.postURL != "http://localhost:8080/" {
@@ -293,7 +293,7 @@ func TestNewHandler_Valid(t *testing.T) {
 	}
 }
 
-func TestNewHandler_Invalid(t *testing.T) {
+func TestNewWastebinClient_Invalid(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -311,7 +311,7 @@ func TestNewHandler_Invalid(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := NewHandler(tt.cfg)
+			_, err := NewWastebinClient(tt.cfg)
 			if err == nil {
 				t.Fatal("expected error, got nil")
 			}
@@ -319,7 +319,7 @@ func TestNewHandler_Invalid(t *testing.T) {
 	}
 }
 
-func TestNewHandler_RedirectFollowed(t *testing.T) {
+func TestSendRequest_RedirectFollowed(t *testing.T) {
 	t.Parallel()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -342,9 +342,9 @@ func TestNewHandler_RedirectFollowed(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL + "/redirect"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	resp, err := h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -357,7 +357,7 @@ func TestNewHandler_RedirectFollowed(t *testing.T) {
 	}
 }
 
-func TestNewHandler_RedirectDifferentHostBlocked(t *testing.T) {
+func TestSendRequest_RedirectDifferentHostBlocked(t *testing.T) {
 	t.Parallel()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -374,9 +374,9 @@ func TestNewHandler_RedirectDifferentHostBlocked(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL + "/redirect"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -389,7 +389,7 @@ func TestNewHandler_RedirectDifferentHostBlocked(t *testing.T) {
 	}
 }
 
-func TestNewHandler_RedirectSchemeDowngradeBlocked(t *testing.T) {
+func TestSendRequest_RedirectSchemeDowngradeBlocked(t *testing.T) {
 	t.Parallel()
 
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -406,9 +406,9 @@ func TestNewHandler_RedirectSchemeDowngradeBlocked(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL + "/redirect"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	h.httpClient.Transport = ts.Client().Transport
@@ -423,7 +423,7 @@ func TestNewHandler_RedirectSchemeDowngradeBlocked(t *testing.T) {
 	}
 }
 
-func TestNewHandler_TooManyRedirects(t *testing.T) {
+func TestSendRequest_TooManyRedirects(t *testing.T) {
 	t.Parallel()
 
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -434,9 +434,9 @@ func TestNewHandler_TooManyRedirects(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -474,9 +474,9 @@ func TestSendRequest_Success(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	resp, err := h.sendRequest(t.Context(), []byte(`{"text":"hello"}`))
@@ -500,9 +500,9 @@ func TestSendRequest_NonOKResponse(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -535,9 +535,9 @@ func TestSendRequest_JSONDecodeError(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -571,9 +571,9 @@ func TestSendRequest_OversizedResponse(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -604,9 +604,9 @@ func TestSendRequest_TrailingData(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -672,9 +672,9 @@ func TestSendRequest_OversizedResponse_HugePath(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	h.httpClient.Transport = &readCountingTransport{
@@ -716,9 +716,9 @@ func TestSendRequest_TrailingData_HugeTrailing(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	h.httpClient.Transport = &readCountingTransport{
@@ -757,9 +757,9 @@ func TestSendRequest_EmptyPathResponse(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
@@ -778,9 +778,9 @@ func TestBuildRequest_WithTitle(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "https://bin.example.com"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	title := "My Paste"
@@ -813,9 +813,9 @@ func TestBuildRequest_WithBurnAfterReading(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "https://bin.example.com"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	burn := true
@@ -844,9 +844,9 @@ func TestBuildRequest_EmptyPasswordRejected(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "https://bin.example.com"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	emptyPass := ""
@@ -873,9 +873,9 @@ func TestBuildRequest_EmptyPasswordLoopbackRejected(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	emptyPass := ""
@@ -902,9 +902,9 @@ func TestBuildRequest_PasswordLoopback(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	password := "hunter2"
@@ -933,9 +933,9 @@ func TestBuildRequest_PasswordNonLoopbackRejected(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://wastebin.example.com:8080"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	password := "hunter2"
@@ -959,9 +959,9 @@ func TestReadFileContent_NonRegularNoAllowedPaths(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://localhost:12345"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, _, err = h.readFileContent(tmpDir, nil, nil)
@@ -980,9 +980,9 @@ func TestResolveContent_BothContentAndFilePath(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://localhost:12345"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	content := "hello"
@@ -1001,9 +1001,9 @@ func TestResolveContent_NeitherContentNorFilePath(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://localhost:12345"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	_, _, err = h.resolveContent(&CreatePasteArgs{})
@@ -1019,9 +1019,9 @@ func TestResolveContent_FileReadDisabled(t *testing.T) {
 	cfg.ServerURL = "http://localhost:12345"
 	cfg.FileReadEnabled = false
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	filePath := "/tmp/test.txt"
@@ -1039,9 +1039,9 @@ func TestResolveContent_ContentEmpty(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://localhost:12345"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	content := ""
@@ -1059,9 +1059,9 @@ func TestResolveContent_ContentModeSuccess(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://localhost:12345"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	content := "hello world"
@@ -1151,9 +1151,9 @@ func TestReadFileContent_InvalidExtensionRejected(t *testing.T) {
 	cfg.ServerURL = "http://localhost:12345"
 	cfg.AllowedPaths = []string{tmpDir}
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	badExt := "a/b"
@@ -1330,9 +1330,9 @@ func TestSendRequest_ReadBodyError(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://wastebin.example.com"
 
-	h, err := NewHandler(cfg)
+	h, err := NewWastebinClient(cfg)
 	if err != nil {
-		t.Fatalf("NewHandler: %v", err)
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
 	readErr := errSimulatedReadFailure

@@ -69,13 +69,9 @@ func ConfigFromEnv() (*Config, error) {
 	}
 
 	// File read enabled.
-	if v := os.Getenv("WASTEBIN_MCP_FILE_READ_ENABLED"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid WASTEBIN_MCP_FILE_READ_ENABLED: %w", err)
-		}
-
-		cfg.FileReadEnabled = b
+	boolErr := parseBoolEnv("WASTEBIN_MCP_FILE_READ_ENABLED", &cfg.FileReadEnabled)
+	if boolErr != nil {
+		return nil, boolErr
 	}
 
 	// Allowed paths (comma-separated absolute paths, resolved with EvalSymlinks + Clean).
@@ -87,7 +83,7 @@ func ConfigFromEnv() (*Config, error) {
 				continue
 			}
 
-			resolved, err := resolveConfiguredPath("WASTEBIN_MCP_ALLOWED_PATHS", part, false)
+			resolved, err := resolveConfiguredPath("WASTEBIN_MCP_ALLOWED_PATHS", part)
 			if err != nil {
 				return nil, err
 			}
@@ -167,19 +163,15 @@ func ConfigFromEnv() (*Config, error) {
 	}
 
 	// Sandbox transparent.
-	if v := os.Getenv("WASTEBIN_MCP_SANDBOX_TRANSPARENT"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid WASTEBIN_MCP_SANDBOX_TRANSPARENT: %w", err)
-		}
-
-		cfg.SandboxTransparent = b
+	boolErr = parseBoolEnv("WASTEBIN_MCP_SANDBOX_TRANSPARENT", &cfg.SandboxTransparent)
+	if boolErr != nil {
+		return nil, boolErr
 	}
 
 	// Disable built-in blocklist.
 	if v := os.Getenv("WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
+		b, parseErr := strconv.ParseBool(v)
+		if parseErr != nil {
 			return nil, fmt.Errorf("%w: %s", errInvalidDisableBuiltinBlocklist, v)
 		}
 
@@ -187,39 +179,43 @@ func ConfigFromEnv() (*Config, error) {
 	}
 
 	// Allow insecure password over HTTP.
-	if v := os.Getenv("WASTEBIN_MCP_ALLOW_INSECURE_PASSWORD"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid WASTEBIN_MCP_ALLOW_INSECURE_PASSWORD: %w", err)
-		}
-
-		cfg.AllowInsecurePassword = b
+	boolErr = parseBoolEnv("WASTEBIN_MCP_ALLOW_INSECURE_PASSWORD", &cfg.AllowInsecurePassword)
+	if boolErr != nil {
+		return nil, boolErr
 	}
 
 	// Debug.
-	if v := os.Getenv("DEBUG"); v != "" {
-		b, err := strconv.ParseBool(v)
-		if err != nil {
-			return nil, fmt.Errorf("invalid DEBUG: %w", err)
-		}
-
-		cfg.Debug = b
+	boolErr = parseBoolEnv("DEBUG", &cfg.Debug)
+	if boolErr != nil {
+		return nil, boolErr
 	}
 
 	return cfg, nil
 }
 
-func resolveConfiguredPath(envName, rawPath string, allowMissing bool) (string, error) {
+func parseBoolEnv(envName string, target *bool) error {
+	raw := os.Getenv(envName)
+	if raw == "" {
+		return nil
+	}
+
+	parsed, err := strconv.ParseBool(raw)
+	if err != nil {
+		return fmt.Errorf("invalid %s: %w", envName, err)
+	}
+
+	*target = parsed
+
+	return nil
+}
+
+func resolveConfiguredPath(envName, rawPath string) (string, error) {
 	if !filepath.IsAbs(rawPath) {
 		return "", fmt.Errorf("%w: %s entry %q", errConfiguredPathNotAbsolute, envName, rawPath)
 	}
 
 	resolved, err := filepath.EvalSymlinks(rawPath)
 	if err != nil {
-		if allowMissing {
-			return filepath.Clean(rawPath), nil
-		}
-
 		return "", fmt.Errorf("failed to resolve %s path %q: %w", envName, rawPath, err)
 	}
 

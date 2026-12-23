@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/signal"
 	"syscall"
 
@@ -17,12 +16,6 @@ import (
 
 	"wastebin-mcp-go/internal/wastebin"
 )
-
-// buildPasteSchema generates the JSON Schema for the create_paste tool input
-// dynamically based on the server configuration.
-func buildPasteSchema(cfg *wastebin.Config) (json.RawMessage, error) {
-	return wastebin.NewSchemaBuilder(cfg).BuildToolSchema()
-}
 
 // newCreatePasteTool creates the create_paste tool definition with annotations
 // marking it as non-destructive and closed-world: it only creates new pastes
@@ -248,27 +241,31 @@ func (m mcpFirstMessage) hasStatelessProtocolMeta() bool {
 	return ok
 }
 
+type nopWriteCloser struct {
+	io.Writer
+}
+
+func (nopWriteCloser) Close() error { return nil }
+
 // runMCPMode starts the MCP stdio server, registers the create_paste tool,
 // and blocks until a signal (SIGINT/SIGTERM) is received or the server exits.
-func runMCPMode(cfg *wastebin.Config, stdin io.Reader) error {
+func runMCPMode(cfg *wastebin.Config, stdin io.Reader, stdout io.Writer) error {
 	client, err := wastebin.NewWastebinClient(cfg)
 	if err != nil {
 		return fmt.Errorf("failed to create wastebin client: %w", err)
 	}
 
-	schema, err := buildPasteSchema(cfg)
+	schema, err := wastebin.BuildToolSchema(cfg)
 	if err != nil {
 		return fmt.Errorf("failed to build paste schema: %w", err)
 	}
-
-	sb := wastebin.NewSchemaBuilder(cfg)
 
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "wastebin-mcp-go",
 		Version: version,
 	}, nil)
 
-	mcp.AddTool(server, newCreatePasteTool(schema, sb.BuildToolDescription()), NewCreatePasteHandler(client))
+	mcp.AddTool(server, newCreatePasteTool(schema, wastebin.BuildToolDescription(cfg)), NewCreatePasteHandler(client))
 
 	slog.Info("starting Wastebin MCP server")
 
@@ -279,7 +276,7 @@ func runMCPMode(cfg *wastebin.Config, stdin io.Reader) error {
 
 	err = server.Run(ctx, &mcp.IOTransport{
 		Reader: io.NopCloser(stdin),
-		Writer: os.Stdout,
+		Writer: nopWriteCloser{Writer: stdout},
 	})
 	if err != nil {
 		if errors.Is(err, context.Canceled) {
@@ -292,14 +289,9 @@ func runMCPMode(cfg *wastebin.Config, stdin io.Reader) error {
 	return nil
 }
 
-// PasteCreator is the interface for creating a paste on the Wastebin server.
-type PasteCreator interface {
-	CreatePaste(ctx context.Context, args *wastebin.CreatePasteArgs) (*wastebin.PasteResponse, error)
-}
-
 // NewCreatePasteHandler creates an MCP tool handler for create_paste.
 func NewCreatePasteHandler(
-	client PasteCreator,
+	client *wastebin.WastebinClient,
 ) func(
 	context.Context,
 	*mcp.CallToolRequest,

@@ -150,17 +150,17 @@ func (r *failReader) Read([]byte) (int, error) {
 	return 0, r.err
 }
 
-// sendRequestError runs sendRequest against a Handler whose HTTP client uses
-// the given RoundTripper and returns the produced error.
+// sendRequestError runs sendRequest against a WastebinClient whose HTTP client
+// uses the given RoundTripper and returns the produced error.
 func sendRequestError(rt http.RoundTripper) error {
-	h := &Handler{
+	c := &WastebinClient{
 		baseURL:    mustURL(docsServerURL),
 		httpClient: &http.Client{Transport: rt},
 		config:     &Config{},
 		postURL:    docsPostURL,
 	}
 
-	_, err := h.sendRequest(context.Background(), []byte(`{"text":"hello"}`))
+	_, err := c.sendRequest(context.Background(), []byte(`{"text":"hello"}`))
 
 	return err
 }

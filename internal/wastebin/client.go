@@ -1,7 +1,6 @@
 package wastebin
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -90,18 +89,6 @@ func NewWastebinClient(cfg *Config) (*WastebinClient, error) {
 		config:     &cfgCopy,
 		postURL:    baseURL.JoinPath("/").String(),
 	}, nil
-}
-
-// CreatePaste sends a paste to the Wastebin server.
-func (c *WastebinClient) CreatePaste(ctx context.Context, args *CreatePasteArgs) (*PasteResponse, error) {
-	handler := &Handler{
-		baseURL:    c.baseURL,
-		httpClient: c.httpClient,
-		config:     c.config,
-		postURL:    c.postURL,
-	}
-
-	return handler.CreatePaste(ctx, args)
 }
 
 // checkContentSize verifies that the content does not exceed the maximum
