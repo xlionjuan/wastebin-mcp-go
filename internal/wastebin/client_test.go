@@ -31,10 +31,82 @@ func writeJSONPathResponse(t *testing.T, w http.ResponseWriter, path string) {
 	}
 }
 
+// newTestClient starts an httptest.Server (cleaned up via t.Cleanup), builds a
+// DefaultConfig pointing at it, applies opts, and returns the WastebinClient.
+// A nil handler fails the test if any unexpected HTTP request arrives.
+func newTestClient(t *testing.T, handler http.HandlerFunc, opts ...func(*Config)) *WastebinClient {
+	t.Helper()
+
+	if handler == nil {
+		handler = func(_ http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected HTTP %s request to %s", r.Method, r.URL.Path)
+		}
+	}
+
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+
+	cfg := DefaultConfig()
+	cfg.ServerURL = ts.URL
+
+	for _, opt := range opts {
+		opt(cfg)
+	}
+
+	client, err := NewWastebinClient(cfg)
+	if err != nil {
+		t.Fatalf("NewWastebinClient: %v", err)
+	}
+
+	return client
+}
+
+// createAllowedDir creates an "allowed" subdirectory inside t.TempDir().
+func createAllowedDir(t *testing.T) string {
+	t.Helper()
+
+	dir := filepath.Join(t.TempDir(), "allowed")
+
+	err := os.Mkdir(dir, 0o750)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return dir
+}
+
+// writeTestFile writes data to filepath.Join(dir, name) and returns the path.
+func writeTestFile(t *testing.T, dir, name string, data []byte) string {
+	t.Helper()
+
+	path := filepath.Join(dir, name)
+
+	err := os.WriteFile(path, data, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return path
+}
+
+// decodeJSONRequest decodes a JSON request body into a map for assertions.
+func decodeJSONRequest(t *testing.T, r *http.Request) map[string]any {
+	t.Helper()
+
+	var req map[string]any
+
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
+		t.Fatalf("failed to decode request: %v", err)
+	}
+
+	return req
+}
+
 func TestCreatePaste_Success(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			t.Errorf("expected POST, got %s", r.Method)
 		}
@@ -47,12 +119,7 @@ func TestCreatePaste_Success(t *testing.T) {
 			t.Errorf("expected Content-Type application/json, got %s", ct)
 		}
 
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+		req := decodeJSONRequest(t, r)
 
 		if req["text"] != "hello world" {
 			t.Errorf("expected text 'hello world', got %v", req["text"])
@@ -63,21 +130,12 @@ func TestCreatePaste_Success(t *testing.T) {
 		}
 
 		writeJSONPathResponse(t, w, "/ABC123.go")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	})
 
 	content := "hello world"
 	ext := "go"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content:   &content,
 		Extension: &ext,
 	})
@@ -89,8 +147,8 @@ func TestCreatePaste_Success(t *testing.T) {
 		t.Errorf("expected ID 'ABC123', got %q", resp.ID)
 	}
 
-	if resp.Hostname != server.URL {
-		t.Errorf("expected hostname %q, got %q", server.URL, resp.Hostname)
+	if resp.Hostname != client.baseURL.String() {
+		t.Errorf("expected hostname %q, got %q", client.baseURL.String(), resp.Hostname)
 	}
 
 	if resp.URL != "/ABC123.go" {
@@ -115,34 +173,20 @@ func TestCreatePaste_ExpirationParsed(t *testing.T) {
 
 	var capturedExt, capturedExpires any
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		capturedExt = req["extension"]
 		capturedExpires = req["expires"]
 
 		writeJSONPathResponse(t, w, "/EXP123")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	})
 
 	content := "test"
 	expires := "1h"
 	ext := "go"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content:   &content,
 		Expires:   &expires,
 		Extension: &ext,
@@ -155,7 +199,6 @@ func TestCreatePaste_ExpirationParsed(t *testing.T) {
 		t.Errorf("expected ID EXP123, got %q", resp.ID)
 	}
 
-	// Verify expiration was parsed: "1h" = 3600 seconds
 	if capturedExpires != float64(3600) {
 		t.Errorf("expected expires=3600, got %v", capturedExpires)
 	}
@@ -165,153 +208,99 @@ func TestCreatePaste_ExpirationParsed(t *testing.T) {
 	}
 }
 
-func TestCreatePaste_403Response(t *testing.T) {
+func TestCreatePaste_HTTPErrors(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte("forbidden")) //nolint:errcheck // Test helper write error is acceptable
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
+	tests := []struct {
+		name       string
+		statusCode int
+		body       []byte
+		wantErr    error
+		wantSub    string
+		forbidSub  string
+	}{
+		{
+			name:       "403 forbidden",
+			statusCode: http.StatusForbidden,
+			body:       []byte("forbidden"),
+			wantSub:    "server rejected the request",
+		},
+		{
+			name:       "413 payload too large",
+			statusCode: http.StatusRequestEntityTooLarge,
+			body:       []byte("too large"),
+			wantSub:    "content exceeds the server's maximum allowed size",
+		},
+		{
+			name:       "422 unprocessable with body",
+			statusCode: http.StatusUnprocessableEntity,
+			body:       []byte("expiration value is invalid"),
+			wantErr:    errServerValidation,
+			wantSub:    "expiration value is invalid",
+		},
+		{
+			name:       "422 unprocessable empty body",
+			statusCode: http.StatusUnprocessableEntity,
+			wantErr:    errServerValidation,
+		},
+		{
+			name:       "500 unknown error hides body",
+			statusCode: http.StatusInternalServerError,
+			body:       []byte("internal error"),
+			wantSub:    "unknown HTTP error; ask the user to check the server status or the request: HTTP 500",
+			forbidSub:  "internal error",
+		},
+		{
+			name:       "500 large body bounded",
+			statusCode: http.StatusInternalServerError,
+			body:       bytes.Repeat([]byte("A"), 1024*1024),
+			wantSub:    "unknown HTTP error; ask the user to check the server status or the request: HTTP 500",
+		},
 	}
 
-	content := "test"
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
+			client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.statusCode)
 
-	if !strings.Contains(err.Error(), "server rejected the request") {
-		t.Errorf("expected 403 error message, got: %v", err)
-	}
-}
+				if len(tt.body) > 0 {
+					_, _ = w.Write(tt.body) //nolint:errcheck // Test helper write error is acceptable
+				}
+			})
 
-func TestCreatePaste_413Response(t *testing.T) {
-	t.Parallel()
+			content := "test"
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusRequestEntityTooLarge)
-		_, _ = w.Write([]byte("too large")) //nolint:errcheck // Test helper write error is acceptable
-	}))
-	defer server.Close()
+			_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Errorf("expected error %v, got: %v", tt.wantErr, err)
+			}
 
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+			if tt.wantSub != "" && !strings.Contains(err.Error(), tt.wantSub) {
+				t.Errorf("expected error containing %q, got: %v", tt.wantSub, err)
+			}
 
-	content := "test"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	if !strings.Contains(err.Error(), "content exceeds the server's maximum allowed size") {
-		t.Errorf("expected 413 error message, got: %v", err)
-	}
-}
-
-func TestCreatePaste_422Response(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-		_, _ = w.Write([]byte("expiration value is invalid")) //nolint:errcheck // Test helper write error is acceptable
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	if !errors.Is(err, errServerValidation) {
-		t.Errorf("expected errServerValidation, got: %v", err)
-	}
-
-	if !strings.Contains(err.Error(), "expiration value is invalid") {
-		t.Errorf("expected body in 422 error message, got: %v", err)
-	}
-}
-
-func TestCreatePaste_422Response_EmptyBody(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	if !errors.Is(err, errServerValidation) {
-		t.Errorf("expected errServerValidation, got: %v", err)
+			if tt.forbidSub != "" && strings.Contains(err.Error(), tt.forbidSub) {
+				t.Errorf("expected error NOT to contain %q, got: %v", tt.forbidSub, err)
+			}
+		})
 	}
 }
 
 func TestCreatePaste_ExpirationTooLarge(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Error("server should not be reached for too-large expiration")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil)
 
 	content := "test"
-	expires := "200y" // 6,307,200,000 seconds — far above max
+	expires := "200y"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content: &content,
 		Expires: &expires,
 	})
@@ -322,10 +311,6 @@ func TestCreatePaste_ExpirationTooLarge(t *testing.T) {
 	if !strings.Contains(err.Error(), "expiration exceeds maximum supported value") {
 		t.Errorf("expected expiration exceeds maximum error, got: %v", err)
 	}
-
-	if !strings.Contains(err.Error(), "exceeds maximum") {
-		t.Errorf("expected error mentioning maximum, got: %v", err)
-	}
 }
 
 func TestCreatePaste_ExpirationMax(t *testing.T) {
@@ -333,32 +318,18 @@ func TestCreatePaste_ExpirationMax(t *testing.T) {
 
 	var capturedExpires any
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		capturedExpires = req["expires"]
 
 		writeJSONPathResponse(t, w, "/MAXEXP")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	})
 
 	content := "test"
-	expires := "10y" // 315360000 — exactly maxExpirationSeconds
+	expires := "10y"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content: &content,
 		Expires: &expires,
 	})
@@ -375,102 +346,16 @@ func TestCreatePaste_ExpirationMax(t *testing.T) {
 	}
 }
 
-func TestCreatePaste_UnknownHTTPError(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte("internal error")) //nolint:errcheck // Test helper write error is acceptable
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	if !strings.Contains(
-		err.Error(),
-		"unknown HTTP error; ask the user to check the server status or the request: HTTP 500",
-	) {
-		t.Errorf("expected unknown HTTP error message, got: %v", err)
-	}
-
-	if strings.Contains(err.Error(), "internal error") {
-		t.Errorf("expected body NOT to be leaked in error message, got: %v", err)
-	}
-}
-
-func TestCreatePaste_LargeNonOKBody(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-
-		// Write a 1 MB body to verify the client doesn't read it all.
-		largeBody := make([]byte, 1024*1024)
-		for i := range largeBody {
-			largeBody[i] = 'A'
-		}
-
-		_, _ = w.Write(largeBody) //nolint:errcheck // Test helper OK
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	if !strings.Contains(
-		err.Error(),
-		"unknown HTTP error; ask the user to check the server status or the request: HTTP 500",
-	) {
-		t.Errorf("expected unknown HTTP error message, got: %v", err)
-	}
-}
-
 func TestCreatePaste_ContentTooLarge(t *testing.T) {
 	t.Parallel()
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345" // Not actually used since pre-check fails
-	cfg.MaxContentSize = 10
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.MaxContentSize = 10
+	})
 
 	content := "this content is way longer than ten bytes"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -480,108 +365,91 @@ func TestCreatePaste_ContentTooLarge(t *testing.T) {
 	}
 }
 
-func TestCreatePaste_MutualExclusivity(t *testing.T) {
+func TestCreatePaste_InputValidationErrors(t *testing.T) {
 	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
 
 	content := "test content"
+	empty := ""
 	filePath := "/tmp/test.txt"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content:  &content,
-		FilePath: &filePath,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
+	tests := []struct {
+		name            string
+		args            *CreatePasteArgs
+		fileReadEnabled bool
+		wantErr         error
+	}{
+		{
+			name:            "both content and file_path",
+			args:            &CreatePasteArgs{Content: &content, FilePath: &filePath},
+			fileReadEnabled: true,
+			wantErr:         errBothContentAndFilePath,
+		},
+		{
+			name:            "neither content nor file_path",
+			args:            &CreatePasteArgs{},
+			fileReadEnabled: true,
+			wantErr:         errNeitherContentNorFilePath,
+		},
+		{
+			name:            "empty content",
+			args:            &CreatePasteArgs{Content: &empty},
+			fileReadEnabled: true,
+			wantErr:         errContentEmpty,
+		},
+		{
+			name:            "file read disabled rejects file_path",
+			args:            &CreatePasteArgs{FilePath: &filePath},
+			fileReadEnabled: false,
+			wantErr:         errFileReadDisabled,
+		},
+		{
+			name:            "mutual exclusivity beats file read disabled",
+			args:            &CreatePasteArgs{Content: &content, FilePath: &filePath},
+			fileReadEnabled: false,
+			wantErr:         errBothContentAndFilePath,
+		},
 	}
 
-	if !errors.Is(err, errBothContentAndFilePath) {
-		t.Errorf("expected errBothContentAndFilePath, got: %v", err)
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-func TestCreatePaste_NeitherContentNorFile(t *testing.T) {
-	t.Parallel()
+			client := newTestClient(t, nil, func(cfg *Config) {
+				cfg.FileReadEnabled = tt.fileReadEnabled
+			})
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	if !errors.Is(err, errNeitherContentNorFilePath) {
-		t.Errorf("expected errNeitherContentNorFilePath, got: %v", err)
+			_, err := client.CreatePaste(t.Context(), tt.args)
+			if !errors.Is(err, tt.wantErr) {
+				t.Errorf("expected %v, got: %v", tt.wantErr, err)
+			}
+		})
 	}
 }
 
 func TestCreatePaste_FileMode(t *testing.T) {
 	t.Parallel()
-	// Set up a temp directory as allowed path.
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Create a text file in the allowed directory.
+	allowedDir := createAllowedDir(t)
 	fileContent := "hello from file"
+	filePath := writeTestFile(t, allowedDir, "testfile.txt", []byte(fileContent))
 
-	filePath := filepath.Join(allowedDir, "testfile.txt")
-
-	err = os.WriteFile(filePath, []byte(fileContent), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err = json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		if req["text"] != fileContent {
 			t.Errorf("expected text %q, got %v", fileContent, req["text"])
 		}
-		// Extension derived from file name (.txt).
+
 		if req["extension"] != "txt" {
 			t.Errorf("expected extension 'txt', got %v", req["extension"])
 		}
 
 		writeJSONPathResponse(t, w, "/XYZ789.txt")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
+
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -601,50 +469,25 @@ func TestCreatePaste_FileMode(t *testing.T) {
 
 func TestCreatePaste_FileMode_ExtensionOverride(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "script.py", []byte("print('hello')"))
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
-	filePath := filepath.Join(allowedDir, "script.py")
-
-	err = os.WriteFile(filePath, []byte("print('hello')"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err = json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
-		// Even though the file has .py extension, args.Extension overrides to 'go'.
 		if req["extension"] != "go" {
 			t.Errorf("expected extension 'go', got %v", req["extension"])
 		}
 
 		writeJSONPathResponse(t, w, "/ABC.go")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+	})
 
 	ext := "go"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		FilePath:  &filePath,
 		Extension: &ext,
 	})
@@ -656,99 +499,99 @@ func TestCreatePaste_FileMode_ExtensionOverride(t *testing.T) {
 func TestCreatePaste_MarkdownRendered(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSONPathResponse(t, w, "/MARKDOWN.md")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
+	tests := []struct {
+		name         string
+		ext          string
+		wantReqExt   string
+		responsePath string
+		wantMD       string
+		wantURL      string
+	}{
+		{
+			name:         "md extension",
+			ext:          "md",
+			wantReqExt:   "md",
+			responsePath: "/MARKDOWN.md",
+			wantMD:       "/md/MARKDOWN.md",
+			wantURL:      "/MARKDOWN.md",
+		},
+		{
+			name:         "markdown extension",
+			ext:          "markdown",
+			wantReqExt:   "markdown",
+			responsePath: "/POST.markdown",
+			wantMD:       "/md/POST.markdown",
+			wantURL:      "/POST.markdown",
+		},
+		{
+			name:         "dot md normalized",
+			ext:          ".md",
+			wantReqExt:   "md",
+			responsePath: "/DOTMD.md",
+			wantMD:       "/md/DOTMD.md",
+			wantURL:      "/DOTMD.md",
+		},
+		{
+			name:         "uppercase MD normalized",
+			ext:          "MD",
+			wantReqExt:   "md",
+			responsePath: "/UCMD.md",
+			wantMD:       "/md/UCMD.md",
+			wantURL:      "/UCMD.md",
+		},
 	}
 
-	content := "# Hello"
-	ext := "md"
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content:   &content,
-		Extension: &ext,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+			client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+				req := decodeJSONRequest(t, r)
 
-	if resp.MarkdownRendered != "/md/MARKDOWN.md" {
-		t.Errorf("expected MarkdownRendered '/md/MARKDOWN.md', got %q", resp.MarkdownRendered)
-	}
+				if req["extension"] != tt.wantReqExt {
+					t.Errorf("expected extension %q, got %v", tt.wantReqExt, req["extension"])
+				}
 
-	if resp.Hint != "" {
-		t.Errorf("expected empty Hint, got %q", resp.Hint)
-	}
-}
+				writeJSONPathResponse(t, w, tt.responsePath)
+			})
 
-func TestCreatePaste_MarkdownRendered_WithMarkdownExt(t *testing.T) {
-	t.Parallel()
+			content := "# Hello"
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSONPathResponse(t, w, "/POST.markdown")
-	}))
-	defer server.Close()
+			resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
+				Content:   &content,
+				Extension: &tt.ext,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
+			if resp.MarkdownRendered != tt.wantMD {
+				t.Errorf("expected MarkdownRendered %q, got %q", tt.wantMD, resp.MarkdownRendered)
+			}
 
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+			if resp.URL != tt.wantURL {
+				t.Errorf("expected URL %q, got %q", tt.wantURL, resp.URL)
+			}
 
-	content := "# Post"
-	ext := "markdown"
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content:   &content,
-		Extension: &ext,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if resp.MarkdownRendered != "/md/POST.markdown" {
-		t.Errorf("expected MarkdownRendered '/md/POST.markdown', got %q", resp.MarkdownRendered)
+			if resp.Hint != "" {
+				t.Errorf("expected empty Hint, got %q", resp.Hint)
+			}
+		})
 	}
 }
 
 func TestCreatePaste_Hint(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONPathResponse(t, w, "/NOPATH")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	})
 
 	content := "no extension paste"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-		// No Extension set — ext will be "".
-	})
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if resp.Hint == "" {
-		t.Error("expected Hint to be non-empty for pastes without extension")
 	}
 
 	if !strings.Contains(resp.Hint, "Extension not detected") {
@@ -762,45 +605,15 @@ func TestCreatePaste_Hint(t *testing.T) {
 
 func TestCreatePaste_FileMode_BinaryFileRejected(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "binary.bin", []byte{0x00, 0xFF, 0xFE})
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Write a binary file.
-	filePath := filepath.Join(allowedDir, "binary.bin")
-
-	err = os.WriteFile(filePath, []byte{0x00, 0xFF, 0xFE}, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Server should not be reached.
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Error("server should not be called for binary file")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
-	if err == nil {
-		t.Fatal("expected error for binary file, got nil")
-	}
 
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if !errors.Is(err, errFileNotText) {
 		t.Errorf("expected errFileNotText, got: %v", err)
 	}
@@ -808,36 +621,16 @@ func TestCreatePaste_FileMode_BinaryFileRejected(t *testing.T) {
 
 func TestCreatePaste_FileMode_StatError(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+	})
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	// File doesn't exist yet — with ALLOWED_PATHS configured, EvalSymlinks
-	// failure returns generic errFilePathCannotBeUsed (not specific errors,
-	// to avoid leaking path existence info outside the sandbox).
 	nonExistentPath := filepath.Join(allowedDir, "nonexistent.txt")
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &nonExistentPath,
-	})
-	if err == nil {
-		t.Fatal("expected error for nonexistent file")
-	}
-
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &nonExistentPath})
 	if !errors.Is(err, errFilePathCannotBeUsed) {
 		t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
 	}
@@ -846,37 +639,15 @@ func TestCreatePaste_FileMode_StatError(t *testing.T) {
 func TestCreatePaste_FileMode_FileTooLarge(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "large.txt", make([]byte, 100))
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Create a file larger than MaxContentSize.
-	filePath := filepath.Join(allowedDir, "large.txt")
-	data := make([]byte, 100)
-
-	err = os.WriteFile(filePath, data, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.AllowedPaths = []string{allowedDir}
-	cfg.MaxContentSize = 50 // Smaller than our 100-byte file.
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+		cfg.MaxContentSize = 50
 	})
+
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if err == nil {
 		t.Fatal("expected error for oversized file")
 	}
@@ -889,86 +660,13 @@ func TestCreatePaste_FileMode_FileTooLarge(t *testing.T) {
 func TestCreatePaste_FileMode_ReadError(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
+	allowedDir := createAllowedDir(t)
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Use a directory path — os.Stat succeeds (it's a valid path),
-	// but os.ReadFile fails deterministically (can't read a directory's
-	// content as a file), regardless of whether running as root or not.
-	dirPath := allowedDir
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &dirPath,
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
-	if err == nil {
-		t.Fatal("expected error for unreadable file")
-	}
 
-	if !errors.Is(err, errFilePathCannotBeUsed) {
-		t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
-	}
-}
-
-func TestCreatePaste_FileMode_PermissionDenied(t *testing.T) {
-	t.Parallel()
-
-	if os.Getuid() == 0 {
-		t.Skip("skipping permission-denied test when running as root")
-	}
-
-	tmpDir := t.TempDir()
-
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	noPermFile := filepath.Join(allowedDir, "noperm.txt")
-
-	err = os.WriteFile(noPermFile, []byte("test"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove all permissions.
-	err = os.Chmod(noPermFile, 0o000)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &noPermFile,
-	})
-	if err == nil {
-		t.Fatal("expected error for permission-denied file, got nil")
-	}
-
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &allowedDir})
 	if !errors.Is(err, errFilePathCannotBeUsed) {
 		t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
 	}
@@ -976,46 +674,25 @@ func TestCreatePaste_FileMode_PermissionDenied(t *testing.T) {
 
 func TestCreatePaste_FileMode_PathNotAllowed(t *testing.T) {
 	t.Parallel()
+
 	tmpDir := t.TempDir()
-
 	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	otherDir := filepath.Join(tmpDir, "other")
 
-	err = os.Mkdir(otherDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{allowedDir, otherDir} {
+		err := os.Mkdir(dir, 0o750)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	// Write a file in the non-allowed directory.
-	filePath := filepath.Join(otherDir, "test.txt")
+	filePath := writeTestFile(t, otherDir, "test.txt", []byte("hello"))
 
-	err = os.WriteFile(filePath, []byte("hello"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
-	if err == nil {
-		t.Fatal("expected error for disallowed path, got nil")
-	}
 
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if !errors.Is(err, errPathNotAllowed) {
 		t.Errorf("expected errPathNotAllowed, got: %v", err)
 	}
@@ -1023,63 +700,34 @@ func TestCreatePaste_FileMode_PathNotAllowed(t *testing.T) {
 
 func TestCreatePaste_FileMode_SandboxTranslation(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Create the actual file on the host side (mapped path).
-	// The sandbox path /sandbox/foo will be translated to allowedDir/foo.
+	allowedDir := createAllowedDir(t)
 	subDir := filepath.Join(allowedDir, "sub")
 
-	err = os.Mkdir(subDir, 0o750)
+	err := os.Mkdir(subDir, 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	hostFilePath := filepath.Join(subDir, "host_file.txt")
+	writeTestFile(t, subDir, "host_file.txt", []byte("translated content"))
 
-	err = os.WriteFile(hostFilePath, []byte("translated content"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err = json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		if req["text"] != "translated content" {
 			t.Errorf("expected text 'translated content', got %v", req["text"])
 		}
 
 		writeJSONPathResponse(t, w, "/TRANSLATED.txt")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: allowedDir, SandboxPath: "/workspace"},
-	}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+		cfg.SandboxMounts = []SandboxMount{{HostPath: allowedDir, SandboxPath: "/workspace"}}
+	})
 
 	sandboxPath := "/workspace/sub/host_file.txt"
 	translate := true
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		FilePath:             &sandboxPath,
 		TranslateSandboxPath: &translate,
 	})
@@ -1094,50 +742,28 @@ func TestCreatePaste_FileMode_SandboxTranslation(t *testing.T) {
 
 func TestCreatePaste_FileMode_SandboxTranslationBlockedPath(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	blockedDir := filepath.Join(tmpDir, "secret")
+	blockedDir := filepath.Join(t.TempDir(), "secret")
 
 	err := os.Mkdir(blockedDir, 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	hostFilePath := filepath.Join(blockedDir, "token.txt")
+	writeTestFile(t, blockedDir, "token.txt", []byte("blocked content"))
 
-	err = os.WriteFile(hostFilePath, []byte("blocked content"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Error("server should not be reached when translated path is user-blocked")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.BlockedPaths = []blockedPathEntry{blockedEntry(blockedDir)}
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: blockedDir, SandboxPath: "/workspace"},
-	}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.BlockedPaths = []blockedPathEntry{blockedEntry(blockedDir)}
+		cfg.SandboxMounts = []SandboxMount{{HostPath: blockedDir, SandboxPath: "/workspace"}}
+	})
 
 	sandboxPath := "/workspace/token.txt"
 	translate := true
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err = client.CreatePaste(t.Context(), &CreatePasteArgs{
 		FilePath:             &sandboxPath,
 		TranslateSandboxPath: &translate,
 	})
-	if err == nil {
-		t.Fatal("expected error for translated user-blocked path, got nil")
-	}
-
 	if !errors.Is(err, errUserBlockedPath) {
 		t.Errorf("expected errUserBlockedPath, got: %v", err)
 	}
@@ -1145,66 +771,34 @@ func TestCreatePaste_FileMode_SandboxTranslationBlockedPath(t *testing.T) {
 
 func TestCreatePaste_FileMode_SandboxTranslation_Transparent(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Create the actual file on the host side (mapped path).
+	allowedDir := createAllowedDir(t)
 	subDir := filepath.Join(allowedDir, "sub")
 
-	err = os.Mkdir(subDir, 0o750)
+	err := os.Mkdir(subDir, 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	hostFilePath := filepath.Join(subDir, "transparent_test.txt")
+	writeTestFile(t, subDir, "transparent_test.txt", []byte("transparent mode content"))
 
-	err = os.WriteFile(hostFilePath, []byte("transparent mode content"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err = json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		if req["text"] != "transparent mode content" {
 			t.Errorf("expected text 'transparent mode content', got %v", req["text"])
 		}
 
 		writeJSONPathResponse(t, w, "/TRANSPARENT.txt")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: allowedDir, SandboxPath: "/workspace"},
-	}
-	cfg.SandboxTransparent = true
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+		cfg.SandboxMounts = []SandboxMount{{HostPath: allowedDir, SandboxPath: "/workspace"}}
+		cfg.SandboxTransparent = true
+	})
 
 	sandboxPath := "/workspace/sub/transparent_test.txt"
 
-	// TranslateSandboxPath is nil (as it would be in MCP mode when transparent
-	// removes it from the schema). Translation should still happen.
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &sandboxPath,
-	})
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &sandboxPath})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1217,56 +811,27 @@ func TestCreatePaste_FileMode_SandboxTranslation_Transparent(t *testing.T) {
 func TestCreatePaste_SandboxPathWithBlockedComponent_Rejected(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-
-	// Host directory — a neutral path not containing any blocked component.
-	hostDir := filepath.Join(tmpDir, "realssh")
+	hostDir := filepath.Join(t.TempDir(), "realssh")
 
 	err := os.Mkdir(hostDir, 0o750)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Create a test file at the host path.
-	hostFilePath := filepath.Join(hostDir, "id_rsa")
+	writeTestFile(t, hostDir, "id_rsa", []byte("ssh-key-data"))
 
-	err = os.WriteFile(hostFilePath, []byte("ssh-key-data"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{hostDir}
+		cfg.SandboxMounts = []SandboxMount{{HostPath: hostDir, SandboxPath: "/container/home/.ssh"}}
+	})
 
-	// Server handler that should NEVER be reached — the .ssh component
-	// must be caught before translation, so the server is never called.
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Error("server should not be reached when sandbox path contains .ssh")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{hostDir}
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: hostDir, SandboxPath: "/container/home/.ssh"},
-	}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	// The raw sandbox path contains .ssh — hasComponentBlocked must catch
-	// it before any translation occurs.
 	sandboxPath := "/container/home/.ssh/id_rsa"
 	translate := true
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err = client.CreatePaste(t.Context(), &CreatePasteArgs{
 		FilePath:             &sandboxPath,
 		TranslateSandboxPath: &translate,
 	})
-	if err == nil {
-		t.Fatal("expected error for sandbox path with .ssh component, got nil")
-	}
-
 	if !errors.Is(err, errBuiltinBlockedComponent) {
 		t.Errorf("expected errBuiltinBlockedComponent, got: %v", err)
 	}
@@ -1274,55 +839,24 @@ func TestCreatePaste_SandboxPathWithBlockedComponent_Rejected(t *testing.T) {
 
 func TestCreatePaste_FileMode_SandboxTranslationWithoutFlag(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "direct.txt", []byte("direct content"))
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Create file directly in allowed dir (no translation needed).
-	filePath := filepath.Join(allowedDir, "direct.txt")
-
-	err = os.WriteFile(filePath, []byte("direct content"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err = json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		if req["text"] != "direct content" {
 			t.Errorf("expected text 'direct content', got %v", req["text"])
 		}
 
 		writeJSONPathResponse(t, w, "/DIRECT.txt")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: allowedDir, SandboxPath: "/workspace"},
-	}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	// Without TranslateSandboxPath, the path is used as-is and must exist on host.
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
-		// TranslateSandboxPath not set.
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+		cfg.SandboxMounts = []SandboxMount{{HostPath: allowedDir, SandboxPath: "/workspace"}}
 	})
+
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1331,25 +865,15 @@ func TestCreatePaste_FileMode_SandboxTranslationWithoutFlag(t *testing.T) {
 func TestCreatePaste_FileMode_SandboxTranslationNoMounts(t *testing.T) {
 	t.Parallel()
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil)
 
 	sandboxPath := "/workspace/file.txt"
 	translate := true
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		FilePath:             &sandboxPath,
 		TranslateSandboxPath: &translate,
 	})
-	if err == nil {
-		t.Fatal("expected error for sandbox translation with no mounts")
-	}
-
 	if !errors.Is(err, errSandboxTranslationNoMounts) {
 		t.Errorf("expected errSandboxTranslationNoMounts, got: %v", err)
 	}
@@ -1358,29 +882,17 @@ func TestCreatePaste_FileMode_SandboxTranslationNoMounts(t *testing.T) {
 func TestCreatePaste_FileMode_SandboxTranslationNoMatch(t *testing.T) {
 	t.Parallel()
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: "/tmp", SandboxPath: "/workspace"},
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.SandboxMounts = []SandboxMount{{HostPath: "/tmp", SandboxPath: "/workspace"}}
+	})
 
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	// Path does not match any configured mount.
 	sandboxPath := "/other/path/file.txt"
 	translate := true
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		FilePath:             &sandboxPath,
 		TranslateSandboxPath: &translate,
 	})
-	if err == nil {
-		t.Fatal("expected error for unmounted sandbox path")
-	}
-
 	if !errors.Is(err, errSandboxTranslationNoMatch) {
 		t.Errorf("expected errSandboxTranslationNoMatch, got: %v", err)
 	}
@@ -1389,26 +901,16 @@ func TestCreatePaste_FileMode_SandboxTranslationNoMatch(t *testing.T) {
 func TestCreatePaste_SandboxTranslationUnderMountHost_Rejected(t *testing.T) {
 	t.Parallel()
 
-	// HostPath "/" used to be broken — isUnderMountHost appended "//" as the
-	// prefix check, causing every subpath to be falsely rejected. After the
-	// fix using filepath.Rel, the path is correctly recognized as under "/",
-	// so it passes the traversal check and fails only because the file does
-	// not exist.
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: "/", SandboxPath: "/workspace"},
-	}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	// HostPath "/" is valid after the filepath.Rel fix; it fails only because
+	// the file does not exist on disk.
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.SandboxMounts = []SandboxMount{{HostPath: "/", SandboxPath: "/workspace"}}
+	})
 
 	sandboxPath := "/workspace/foo"
 	translate := true
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		FilePath:             &sandboxPath,
 		TranslateSandboxPath: &translate,
 	})
@@ -1416,8 +918,6 @@ func TestCreatePaste_SandboxTranslationUnderMountHost_Rejected(t *testing.T) {
 		t.Fatal("expected error, got nil")
 	}
 
-	// The path is correctly translated and passes the traversal check.
-	// It fails because the translated file does not exist on disk.
 	if errors.Is(err, errPathTraversal) {
 		t.Errorf("expected non-traversal error after root-path fix, got errPathTraversal")
 	}
@@ -1425,44 +925,24 @@ func TestCreatePaste_SandboxTranslationUnderMountHost_Rejected(t *testing.T) {
 
 func TestCreatePaste_SandboxPathTraversal_Rejected(t *testing.T) {
 	t.Parallel()
+
 	tmpDir := t.TempDir()
-
 	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Create a target outside the allowed dir to confirm it's NOT read.
 	outsideDir := filepath.Join(tmpDir, "outside")
 
-	err = os.Mkdir(outsideDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
+	for _, dir := range []string{allowedDir, outsideDir} {
+		err := os.Mkdir(dir, 0o750)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	err = os.WriteFile(filepath.Join(outsideDir, "secret.txt"), []byte("leaked"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
+	writeTestFile(t, outsideDir, "secret.txt", []byte("leaked"))
 
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Error("server should not be reached when path traversal is detected")
-	}))
-	t.Cleanup(server.Close)
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-	cfg.SandboxMounts = []SandboxMount{
-		{HostPath: allowedDir, SandboxPath: "/workspace"},
-	}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+		cfg.SandboxMounts = []SandboxMount{{HostPath: allowedDir, SandboxPath: "/workspace"}}
+	})
 
 	tests := []struct {
 		name string
@@ -1478,14 +958,10 @@ func TestCreatePaste_SandboxPathTraversal_Rejected(t *testing.T) {
 
 			translate := true
 
-			_, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
+			_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 				FilePath:             &tt.path,
 				TranslateSandboxPath: &translate,
 			})
-			if err == nil {
-				t.Fatal("expected error for sandbox path traversal, got nil")
-			}
-
 			if !errors.Is(err, errPathTraversal) {
 				t.Errorf("expected errPathTraversal, got: %v", err)
 			}
@@ -1495,40 +971,16 @@ func TestCreatePaste_SandboxPathTraversal_Rejected(t *testing.T) {
 
 func TestCreatePaste_SandboxPathWithoutTraversalFlag_StillBlocksTraversal(t *testing.T) {
 	t.Parallel()
-	// Even without translate_sandbox_path, the raw path with ".." should be
-	// rejected by validateFilePath's own traversal check.
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		t.Error("server should not be reached")
-	}))
-	t.Cleanup(server.Close)
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
+	})
 
 	traversalPath := "../secret.txt"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &traversalPath,
-	})
-	if err == nil {
-		t.Fatal("expected error for path traversal without sandbox flag, got nil")
-	}
-
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &traversalPath})
 	if !errors.Is(err, errPathTraversal) {
 		t.Errorf("expected errPathTraversal, got: %v", err)
 	}
@@ -1536,55 +988,27 @@ func TestCreatePaste_SandboxPathWithoutTraversalFlag_StillBlocksTraversal(t *tes
 
 func TestCreatePaste_ExtensionDetectionFromFilePath(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "script.py", []byte("print('hello')"))
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	filePath := filepath.Join(allowedDir, "script.py")
-
-	err = os.WriteFile(filePath, []byte("print('hello')"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err = json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		if req["extension"] != "py" {
 			t.Errorf("expected extension 'py' from file path, got %v", req["extension"])
 		}
 
 		writeJSONPathResponse(t, w, "/SCRIPT.py")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
+
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
-	// The response path includes .py, so ID should be without it.
 	if resp.ID != "SCRIPT" {
 		t.Errorf("expected ID 'SCRIPT', got %q", resp.ID)
 	}
@@ -1592,57 +1016,25 @@ func TestCreatePaste_ExtensionDetectionFromFilePath(t *testing.T) {
 
 func TestCreatePaste_HintFromFileModeNoExtension(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "Dockerfile", []byte("FROM alpine"))
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
-	// File without extension (like a Makefile or Dockerfile).
-	filePath := filepath.Join(allowedDir, "Dockerfile")
-
-	err = os.WriteFile(filePath, []byte("FROM alpine"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err = json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
-		// No extension detected from "Dockerfile" — should be omitted from JSON.
 		if ext, ok := req["extension"]; ok {
 			t.Errorf("expected extension to be omitted, got %v", ext)
 		}
 
 		writeJSONPathResponse(t, w, "/DOCKERFILE")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
+
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if resp.Hint == "" {
-		t.Error("expected Hint to be non-empty for extensionless file")
 	}
 
 	if !strings.Contains(resp.Hint, "Extension not detected") {
@@ -1652,11 +1044,9 @@ func TestCreatePaste_HintFromFileModeNoExtension(t *testing.T) {
 
 func TestCreatePaste_ConnectionError(t *testing.T) {
 	t.Parallel()
-	// Create a server that we immediately close to trigger a connection error.
-	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
-		// Not reached.
-	}))
-	server.Close() // Close immediately — subsequent dial gets "connection refused".
+
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {}))
+	server.Close()
 
 	cfg := DefaultConfig()
 	cfg.ServerURL = server.URL
@@ -1668,9 +1058,7 @@ func TestCreatePaste_ConnectionError(t *testing.T) {
 
 	content := "test"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
+	_, err = client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1682,39 +1070,17 @@ func TestCreatePaste_ConnectionError(t *testing.T) {
 
 func TestCreatePaste_MarkdownRenderedInFileMode(t *testing.T) {
 	t.Parallel()
-	tmpDir := t.TempDir()
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "readme.md", []byte("# Readme"))
 
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	filePath := filepath.Join(allowedDir, "readme.md")
-
-	err = os.WriteFile(filePath, []byte("# Readme"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONPathResponse(t, w, "/README.md")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	}, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
+
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1724,70 +1090,36 @@ func TestCreatePaste_MarkdownRenderedInFileMode(t *testing.T) {
 	}
 }
 
-func TestNewWastebinClient_NilConfig(t *testing.T) {
+func TestNewWastebinClient_Invalid(t *testing.T) {
 	t.Parallel()
 
-	_, err := NewWastebinClient(nil)
-	if err == nil {
-		t.Fatal("expected error for nil config, got nil")
+	tests := []struct {
+		name    string
+		cfg     *Config
+		wantErr error
+	}{
+		{name: "nil config", cfg: nil, wantErr: errConfigRequired},
+		{name: "empty server URL", cfg: &Config{}, wantErr: errServerURLRequired},
+		{name: "bad URL", cfg: &Config{ServerURL: "://bad"}},
+		{name: "no scheme", cfg: &Config{ServerURL: "localhost:8080"}, wantErr: errUnsupportedURLScheme},
+		{name: "ftp scheme", cfg: &Config{ServerURL: "ftp://server"}, wantErr: errUnsupportedURLScheme},
+		{name: "path without host", cfg: &Config{ServerURL: "http:///path"}, wantErr: errURLMissingHost},
+		{name: "no host", cfg: &Config{ServerURL: "http://"}, wantErr: errURLMissingHost},
 	}
 
-	if !errors.Is(err, errConfigRequired) {
-		t.Errorf("expected errConfigRequired, got: %v", err)
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-func TestNewWastebinClient_EmptyServerURL(t *testing.T) {
-	t.Parallel()
+			_, err := NewWastebinClient(tt.cfg)
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
 
-	_, err := NewWastebinClient(&Config{})
-	if err == nil {
-		t.Fatal("expected error for empty server URL, got nil")
-	}
-}
-
-func TestNewWastebinClient_BadURL(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewWastebinClient(&Config{ServerURL: "://bad"})
-	if err == nil {
-		t.Fatal("expected error for bad URL, got nil")
-	}
-}
-
-func TestNewWastebinClient_NoScheme(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewWastebinClient(&Config{ServerURL: "localhost:8080"})
-	if err == nil {
-		t.Fatal("expected error for missing scheme, got nil")
-	}
-}
-
-func TestNewWastebinClient_FTPScheme(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewWastebinClient(&Config{ServerURL: "ftp://server"})
-	if !errors.Is(err, errUnsupportedURLScheme) {
-		t.Errorf("expected errUnsupportedURLScheme, got: %v", err)
-	}
-}
-
-func TestNewWastebinClient_URLWithPathNoHost(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewWastebinClient(&Config{ServerURL: "http:///path"})
-	if !errors.Is(err, errURLMissingHost) {
-		t.Errorf("expected errURLMissingHost, got: %v", err)
-	}
-}
-
-func TestNewWastebinClient_NoHost(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewWastebinClient(&Config{ServerURL: "http://"})
-	if err == nil {
-		t.Fatal("expected error for missing host, got nil")
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Errorf("expected %v, got: %v", tt.wantErr, err)
+			}
+		})
 	}
 }
 
@@ -1872,149 +1204,156 @@ func TestValidateServerURL(t *testing.T) {
 	}
 }
 
-// TestBuildPasteResponse tests the response builder directly.
-
-func TestBuildPasteResponse_WithExt(t *testing.T) {
+func TestBuildPasteResponse(t *testing.T) {
 	t.Parallel()
 
-	baseURL, _ := url.Parse("https://bin.example.com") //nolint:errcheck // URL literal is safe
-	resp := buildPasteResponse(baseURL, "/ABC.go", "go", false)
-
-	if resp.ID != "ABC" {
-		t.Errorf("expected ID 'ABC', got %q", resp.ID)
+	tests := []struct {
+		name     string
+		baseURL  string
+		path     string
+		ext      string
+		wantHost string
+		wantID   string
+		wantURL  string
+		wantRaw  string
+		wantMD   string
+		wantHint bool
+	}{
+		{
+			name:     "with extension",
+			baseURL:  "https://bin.example.com",
+			path:     "/ABC.go",
+			ext:      "go",
+			wantHost: "https://bin.example.com",
+			wantID:   "ABC",
+			wantURL:  "/ABC.go",
+			wantRaw:  "/raw/ABC.go",
+		},
+		{
+			name:     "markdown extension",
+			baseURL:  "https://bin.example.com",
+			path:     "/POST.md",
+			ext:      "md",
+			wantHost: "https://bin.example.com",
+			wantID:   "POST",
+			wantURL:  "/POST.md",
+			wantRaw:  "/raw/POST.md",
+			wantMD:   "/md/POST.md",
+		},
+		{
+			name:     "no extension sets hint",
+			baseURL:  "https://bin.example.com",
+			path:     "/NOPATH",
+			ext:      "",
+			wantHost: "https://bin.example.com",
+			wantID:   "NOPATH",
+			wantURL:  "/NOPATH",
+			wantRaw:  "/raw/NOPATH",
+			wantHint: true,
+		},
+		{
+			name:     "multi-part extension",
+			baseURL:  "https://bin.example.com",
+			path:     "/abc.tar.gz",
+			ext:      "tar.gz",
+			wantHost: "https://bin.example.com",
+			wantID:   "abc",
+			wantURL:  "/abc.tar.gz",
+			wantRaw:  "/raw/abc.tar.gz",
+		},
+		{
+			name:     "trailing slash stripped from hostname",
+			baseURL:  "https://bin.example.com/",
+			path:     "/XYZ.go",
+			ext:      "go",
+			wantHost: "https://bin.example.com",
+			wantID:   "XYZ",
+			wantURL:  "/XYZ.go",
+			wantRaw:  "/raw/XYZ.go",
+		},
+		{
+			name:     "leading dot keeps full path as ID",
+			baseURL:  "https://bin.example.com",
+			path:     "/.hidden",
+			ext:      "",
+			wantHost: "https://bin.example.com",
+			wantID:   ".hidden",
+			wantURL:  "/.hidden",
+			wantRaw:  "/raw/.hidden",
+			wantHint: true,
+		},
 	}
 
-	if resp.URL != "/ABC.go" {
-		t.Errorf("expected URL '/ABC.go', got %q", resp.URL)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if resp.Raw != "/raw/ABC.go" {
-		t.Errorf("expected Raw '/raw/ABC.go', got %q", resp.Raw)
-	}
+			baseURL, _ := url.Parse(tt.baseURL) //nolint:errcheck // URL literal is safe
+			resp := buildPasteResponse(baseURL, tt.path, tt.ext, false)
 
-	if resp.MarkdownRendered != "" {
-		t.Errorf("expected empty MarkdownRendered, got %q", resp.MarkdownRendered)
-	}
+			if resp.Hostname != tt.wantHost {
+				t.Errorf("Hostname = %q, want %q", resp.Hostname, tt.wantHost)
+			}
 
-	if resp.Hint != "" {
-		t.Errorf("expected empty Hint, got %q", resp.Hint)
+			if resp.ID != tt.wantID {
+				t.Errorf("ID = %q, want %q", resp.ID, tt.wantID)
+			}
+
+			if resp.URL != tt.wantURL {
+				t.Errorf("URL = %q, want %q", resp.URL, tt.wantURL)
+			}
+
+			if resp.Raw != tt.wantRaw {
+				t.Errorf("Raw = %q, want %q", resp.Raw, tt.wantRaw)
+			}
+
+			if resp.MarkdownRendered != tt.wantMD {
+				t.Errorf("MarkdownRendered = %q, want %q", resp.MarkdownRendered, tt.wantMD)
+			}
+
+			if tt.wantHint && resp.Hint == "" {
+				t.Error("expected non-empty Hint")
+			}
+
+			if !tt.wantHint && resp.Hint != "" {
+				t.Errorf("expected empty Hint, got %q", resp.Hint)
+			}
+		})
 	}
 }
 
-func TestBuildPasteResponse_Markdown(t *testing.T) {
+func TestValidateWastebinResponse(t *testing.T) {
 	t.Parallel()
 
-	baseURL, _ := url.Parse("https://bin.example.com") //nolint:errcheck // URL literal is safe
-	resp := buildPasteResponse(baseURL, "/POST.md", "md", false)
-
-	if resp.ID != "POST" {
-		t.Errorf("expected ID 'POST', got %q", resp.ID)
+	tests := []struct {
+		name    string
+		path    string
+		wantErr error
+	}{
+		{name: "empty path", path: "", wantErr: errInvalidWastebinResponse},
+		{name: "just slash", path: "/", wantErr: errInvalidWastebinResponse},
+		{name: "absolute URL", path: "https://evil.example.com/malicious", wantErr: errInvalidWastebinResponse},
+		{name: "valid path with extension", path: "/ABC.go"},
+		{name: "valid path only ID", path: "/abc123"},
 	}
 
-	if resp.MarkdownRendered != "/md/POST.md" {
-		t.Errorf("expected MarkdownRendered '/md/POST.md', got %q", resp.MarkdownRendered)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if resp.Hint != "" {
-		t.Errorf("expected empty Hint, got %q", resp.Hint)
-	}
-}
+			err := validateWastebinResponse(wastebinResponse{Path: tt.path})
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("expected %v, got: %v", tt.wantErr, err)
+				}
 
-func TestBuildPasteResponse_NoExt(t *testing.T) {
-	t.Parallel()
+				return
+			}
 
-	baseURL, _ := url.Parse("https://bin.example.com") //nolint:errcheck // URL literal is safe
-	resp := buildPasteResponse(baseURL, "/NOPATH", "", false)
-
-	if resp.ID != "NOPATH" {
-		t.Errorf("expected ID 'NOPATH', got %q", resp.ID)
-	}
-
-	if resp.MarkdownRendered != "" {
-		t.Errorf("expected empty MarkdownRendered, got %q", resp.MarkdownRendered)
-	}
-
-	if resp.Hint == "" {
-		t.Error("expected non-empty Hint for no extension")
-	}
-}
-
-func TestBuildPasteResponse_MultiPartExt(t *testing.T) {
-	t.Parallel()
-
-	baseURL, _ := url.Parse("https://bin.example.com") //nolint:errcheck // URL literal is safe
-	resp := buildPasteResponse(baseURL, "/abc.tar.gz", "tar.gz", false)
-
-	if resp.ID != "abc" {
-		t.Errorf("expected ID 'abc', got %q", resp.ID)
-	}
-
-	if resp.URL != "/abc.tar.gz" {
-		t.Errorf("expected URL '/abc.tar.gz', got %q", resp.URL)
-	}
-
-	if resp.Raw != "/raw/abc.tar.gz" {
-		t.Errorf("expected Raw '/raw/abc.tar.gz', got %q", resp.Raw)
-	}
-}
-
-func TestBuildPasteResponse_TrailingSlashBaseURL(t *testing.T) {
-	t.Parallel()
-
-	baseURL, _ := url.Parse("https://bin.example.com/") //nolint:errcheck // URL literal is safe
-	resp := buildPasteResponse(baseURL, "/XYZ.go", "go", false)
-
-	if resp.Hostname != "https://bin.example.com" {
-		t.Errorf("expected hostname without trailing slash, got %q", resp.Hostname)
-	}
-}
-
-func TestValidateWastebinResponse_EmptyPath(t *testing.T) {
-	t.Parallel()
-
-	err := validateWastebinResponse(wastebinResponse{Path: ""})
-	if !errors.Is(err, errInvalidWastebinResponse) {
-		t.Errorf("expected errInvalidWastebinResponse, got: %v", err)
-	}
-
-	if err == nil {
-		t.Fatal("expected error for empty path, got nil")
-	}
-}
-
-func TestValidateWastebinResponse_JustSlash(t *testing.T) {
-	t.Parallel()
-
-	err := validateWastebinResponse(wastebinResponse{Path: "/"})
-	if !errors.Is(err, errInvalidWastebinResponse) {
-		t.Errorf("expected errInvalidWastebinResponse, got: %v", err)
-	}
-}
-
-func TestValidateWastebinResponse_NonEmptyPath(t *testing.T) {
-	t.Parallel()
-
-	err := validateWastebinResponse(wastebinResponse{Path: "/ABC.go"})
-	if err != nil {
-		t.Errorf("expected no error for valid path, got: %v", err)
-	}
-}
-
-func TestValidateWastebinResponse_ValidPathOnlyID(t *testing.T) {
-	t.Parallel()
-
-	err := validateWastebinResponse(wastebinResponse{Path: "/abc123"})
-	if err != nil {
-		t.Errorf("expected no error for valid path without extension, got: %v", err)
-	}
-}
-
-func TestValidateWastebinResponse_AbsoluteURL(t *testing.T) {
-	t.Parallel()
-
-	err := validateWastebinResponse(wastebinResponse{Path: "https://evil.example.com/malicious"})
-	if !errors.Is(err, errInvalidWastebinResponse) {
-		t.Errorf("expected errInvalidWastebinResponse, got: %v", err)
+			if err != nil {
+				t.Errorf("expected no error, got: %v", err)
+			}
+		})
 	}
 }
 
@@ -2067,23 +1406,19 @@ func TestIsConnectionError_NonMatch(t *testing.T) {
 func TestNewWastebinClient_RedirectFollowed(t *testing.T) {
 	t.Parallel()
 
-	// Server that redirects once to final destination.
-	// baseURL.JoinPath("/") appends "/", so the POST path has a trailing slash.
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/redirect/" {
-			// Redirect to the root which returns the JSON response.
 			http.Redirect(w, r, "/", http.StatusFound)
 
 			return
 		}
 
-		// Final destination.
 		writeJSONPathResponse(t, w, "/REDIRECTED")
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	cfg := DefaultConfig()
-	cfg.ServerURL = ts.URL + "/redirect" // postURL becomes ts.URL + "/redirect/".
+	cfg.ServerURL = ts.URL + "/redirect"
 
 	client, err := NewWastebinClient(cfg)
 	if err != nil {
@@ -2092,9 +1427,7 @@ func TestNewWastebinClient_RedirectFollowed(t *testing.T) {
 
 	content := "test"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2107,10 +1440,8 @@ func TestNewWastebinClient_RedirectFollowed(t *testing.T) {
 func TestNewWastebinClient_RedirectDifferentHostBlocked(t *testing.T) {
 	t.Parallel()
 
-	// baseURL.JoinPath("/") appends "/", so the POST path has a trailing slash.
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/redirect/" {
-			// Redirect to a completely different host.
 			http.Redirect(w, r, "http://evil.example.com/malicious", http.StatusFound)
 
 			return
@@ -2118,10 +1449,10 @@ func TestNewWastebinClient_RedirectDifferentHostBlocked(t *testing.T) {
 
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	cfg := DefaultConfig()
-	cfg.ServerURL = ts.URL + "/redirect" // postURL becomes ts.URL + "/redirect/".
+	cfg.ServerURL = ts.URL + "/redirect"
 
 	client, err := NewWastebinClient(cfg)
 	if err != nil {
@@ -2130,9 +1461,7 @@ func TestNewWastebinClient_RedirectDifferentHostBlocked(t *testing.T) {
 
 	content := "test"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
+	_, err = client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err == nil {
 		t.Fatal("expected redirect error, got nil")
 	}
@@ -2155,7 +1484,7 @@ func TestNewWastebinClient_RedirectSchemeDowngradeBlocked(t *testing.T) {
 
 		w.WriteHeader(http.StatusOK)
 	}))
-	defer ts.Close()
+	t.Cleanup(ts.Close)
 
 	cfg := DefaultConfig()
 	cfg.ServerURL = ts.URL + "/redirect"
@@ -2165,14 +1494,11 @@ func TestNewWastebinClient_RedirectSchemeDowngradeBlocked(t *testing.T) {
 		t.Fatalf("failed to create client: %v", err)
 	}
 
-	// Override transport to trust the test server's self-signed TLS cert.
 	client.httpClient.Transport = ts.Client().Transport
 
 	content := "test"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
+	_, err = client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err == nil {
 		t.Fatal("expected redirect scheme downgrade error, got nil")
 	}
@@ -2185,24 +1511,13 @@ func TestNewWastebinClient_RedirectSchemeDowngradeBlocked(t *testing.T) {
 func TestNewWastebinClient_TooManyRedirects(t *testing.T) {
 	t.Parallel()
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusFound)
-	}))
-	defer ts.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = ts.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	})
 
 	content := "test"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err == nil {
 		t.Fatal("expected too many redirects error, got nil")
 	}
@@ -2300,60 +1615,23 @@ func TestShouldTranslateSandboxPath(t *testing.T) {
 	}
 }
 
-func TestCreatePaste_ContentEmpty(t *testing.T) {
-	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	empty := ""
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &empty,
-	})
-	if !errors.Is(err, errContentEmpty) {
-		t.Errorf("expected errContentEmpty, got: %v", err)
-	}
-}
-
 func TestCreatePaste_PasswordOverHTTP(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+	client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		req := decodeJSONRequest(t, r)
 
 		if _, ok := req["password"]; !ok {
 			t.Error("expected password in request body")
 		}
 
 		writeJSONPathResponse(t, w, "/PASSWD")
-	}))
-	defer server.Close()
-
-	// httptest binds to 127.0.0.1 (loopback), so password over loopback HTTP
-	// is allowed but triggers a warning.
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	})
 
 	content := "secret"
 	password := "hunter2"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content:  &content,
 		Password: &password,
 	})
@@ -2377,26 +1655,17 @@ func TestCreatePaste_PasswordOverHTTP(t *testing.T) {
 func TestCreatePaste_PasswordOverHTTP_NonLoopbackRejected(t *testing.T) {
 	t.Parallel()
 
-	// Non-loopback HTTP URL — password should be rejected.
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://wastebin.example.com:8080"
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.ServerURL = "http://wastebin.example.com:8080"
+	})
 
 	content := "secret"
 	password := "hunter2"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content:  &content,
 		Password: &password,
 	})
-	if err == nil {
-		t.Fatal("expected error for password over non-loopback HTTP, got nil")
-	}
-
 	if !errors.Is(err, errPasswordOverHTTP) {
 		t.Errorf("expected errPasswordOverHTTP, got: %v", err)
 	}
@@ -2406,12 +1675,7 @@ func TestCreatePaste_PasswordOverHTTP_NonLoopbackAllowedWithOverride(t *testing.
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
+		req := decodeJSONRequest(t, r)
 
 		if _, ok := req["password"]; !ok {
 			t.Error("expected password in request body")
@@ -2419,11 +1683,8 @@ func TestCreatePaste_PasswordOverHTTP_NonLoopbackAllowedWithOverride(t *testing.
 
 		writeJSONPathResponse(t, w, "/PASSWD")
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
 
-	// Keep baseURL as the non-loopback configured host so the policy check
-	// still sees the non-loopback URL. Route only the HTTP transport to
-	// the test server by overriding the dialer.
 	cfg := DefaultConfig()
 	cfg.ServerURL = "http://wastebin.example.com:12345"
 	cfg.AllowInsecurePassword = true
@@ -2447,7 +1708,7 @@ func TestCreatePaste_PasswordOverHTTP_NonLoopbackAllowedWithOverride(t *testing.
 	content := "secret"
 	password := "hunter2"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content:  &content,
 		Password: &password,
 	})
@@ -2500,23 +1761,12 @@ func TestIsLoopbackHost(t *testing.T) {
 func TestCreatePaste_InvalidExpiration(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSONPathResponse(t, w, "/EXPIRED")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil)
 
 	content := "test"
 	badExpiry := "not-a-valid-expiry"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content: &content,
 		Expires: &badExpiry,
 	})
@@ -2529,335 +1779,149 @@ func TestCreatePaste_InvalidExpiration(t *testing.T) {
 	}
 }
 
-func TestCreatePaste_JSONDecodeError(t *testing.T) {
+func TestCreatePaste_InvalidResponses(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{invalid json`)) //nolint:errcheck // Test helper OK
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
+	tests := []struct {
+		name    string
+		body    string
+		wantErr error
+		wantSub string
+	}{
+		{name: "malformed JSON", body: `{invalid json`, wantSub: "failed to parse Wastebin response"},
+		{name: "missing path field", body: `{}`, wantErr: errInvalidWastebinResponse},
+		{name: "empty path string", body: `{"path":""}`, wantErr: errInvalidWastebinResponse},
 	}
 
-	content := "test"
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error for invalid JSON response")
-	}
+			client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(tt.body)) //nolint:errcheck // Test helper OK
+			})
 
-	if !strings.Contains(err.Error(), "failed to parse Wastebin response") {
-		t.Errorf("expected parse error, got: %v", err)
+			content := "test"
+
+			_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Errorf("expected %v, got: %v", tt.wantErr, err)
+			}
+
+			if tt.wantSub != "" && !strings.Contains(err.Error(), tt.wantSub) {
+				t.Errorf("expected error containing %q, got: %v", tt.wantSub, err)
+			}
+		})
 	}
 }
 
-func TestCreatePaste_EmptyPathResponse(t *testing.T) {
+func TestCreatePaste_RequestFields(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{}`)) //nolint:errcheck // Test helper OK
-	}))
-	defer server.Close()
+	t.Run("title in body", func(t *testing.T) {
+		t.Parallel()
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
+		var capturedTitle any
 
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+		client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			req := decodeJSONRequest(t, r)
 
-	content := "test"
+			capturedTitle = req["title"]
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error for empty path response")
-	}
+			writeJSONPathResponse(t, w, "/TITLE")
+		})
 
-	if !errors.Is(err, errInvalidWastebinResponse) {
-		t.Errorf("expected errInvalidWastebinResponse, got: %v", err)
-	}
-}
+		content := "test"
+		title := "My Test Paste"
 
-func TestCreatePaste_EmptyPathStringResponse(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeJSONPathResponse(t, w, "")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err == nil {
-		t.Fatal("expected error for empty path string response")
-	}
-
-	if !errors.Is(err, errInvalidWastebinResponse) {
-		t.Errorf("expected errInvalidWastebinResponse, got: %v", err)
-	}
-}
-
-func TestCreatePaste_TitleInBody(t *testing.T) {
-	t.Parallel()
-
-	var capturedTitle any
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
+		resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content, Title: &title})
 		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
+			t.Fatalf("unexpected error: %v", err)
 		}
 
-		capturedTitle = req["title"]
-
-		writeJSONPathResponse(t, w, "/TITLE")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-	title := "My Test Paste"
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-		Title:   &title,
+		if resp.ID != "TITLE" || capturedTitle != "My Test Paste" {
+			t.Errorf("got ID=%q title=%v, want TITLE / 'My Test Paste'", resp.ID, capturedTitle)
+		}
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
 
-	if resp.ID != "TITLE" {
-		t.Errorf("expected ID TITLE, got %q", resp.ID)
-	}
+	t.Run("burn_after_reading in body", func(t *testing.T) {
+		t.Parallel()
 
-	if capturedTitle != "My Test Paste" {
-		t.Errorf("expected title 'My Test Paste', got %v", capturedTitle)
-	}
-}
+		var capturedBurn any
 
-func TestCreatePaste_BurnAfterReadingInBody(t *testing.T) {
-	t.Parallel()
+		client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			req := decodeJSONRequest(t, r)
 
-	var capturedBurn any
+			capturedBurn = req["burn_after_reading"]
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
+			writeJSONPathResponse(t, w, "/BURN")
+		})
 
-		err := json.NewDecoder(r.Body).Decode(&req)
+		content := "test"
+		burn := true
+
+		resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content, BurnAfterReading: &burn})
 		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
+			t.Fatalf("unexpected error: %v", err)
 		}
 
-		capturedBurn = req["burn_after_reading"]
-
-		writeJSONPathResponse(t, w, "/BURN")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-	burn := true
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content:          &content,
-		BurnAfterReading: &burn,
+		if resp.ID != "BURN" || capturedBurn != true {
+			t.Errorf("got ID=%q burn=%v, want BURN / true", resp.ID, capturedBurn)
+		}
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
 
-	if resp.ID != "BURN" {
-		t.Errorf("expected ID BURN, got %q", resp.ID)
-	}
+	t.Run("default expires and omitted title", func(t *testing.T) {
+		t.Parallel()
 
-	if capturedBurn != true {
-		t.Errorf("expected burn_after_reading=true, got %v", capturedBurn)
-	}
-}
+		var (
+			capturedExpires any
+			hasTitleKey     bool
+		)
 
-func TestCreatePaste_DefaultExpiresInBody(t *testing.T) {
-	t.Parallel()
+		client := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+			req := decodeJSONRequest(t, r)
 
-	var capturedExpires any
+			capturedExpires = req["expires"]
+			_, hasTitleKey = req["title"]
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
+			writeJSONPathResponse(t, w, "/EXP")
+		})
 
-		err := json.NewDecoder(r.Body).Decode(&req)
+		content := "test"
+
+		resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
+			t.Fatalf("unexpected error: %v", err)
 		}
 
-		capturedExpires = req["expires"]
-
-		writeJSONPathResponse(t, w, "/EXP")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-	// No Expires set — should use default (31536000)
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if resp.ID != "EXP" {
-		t.Errorf("expected ID EXP, got %q", resp.ID)
-	}
-
-	if capturedExpires != float64(31536000) {
-		t.Errorf("expected default expires 31536000, got %v", capturedExpires)
-	}
-}
-
-func TestCreatePaste_TitleOmittedWhenNil(t *testing.T) {
-	t.Parallel()
-
-	var capturedTitle any
-
-	hasTitleKey := false
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
+		if resp.ID != "EXP" || capturedExpires != float64(31536000) {
+			t.Errorf("got ID=%q expires=%v, want EXP / 31536000", resp.ID, capturedExpires)
 		}
 
-		_, hasTitleKey = req["title"]
-		capturedTitle = req["title"]
-
-		writeJSONPathResponse(t, w, "/NOTITLE")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-	// No Title set — should not be in JSON body
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
+		if hasTitleKey {
+			t.Error("expected title key to be omitted when Title is nil")
+		}
 	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if hasTitleKey {
-		t.Error("expected title key to be omitted from JSON body when Title is nil")
-	}
-
-	if capturedTitle != nil {
-		t.Errorf("expected nil title, got %v", capturedTitle)
-	}
-}
-
-func TestCreatePaste_FileReadDisabled_RejectsFilePath(t *testing.T) {
-	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.FileReadEnabled = false
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	filePath := "/tmp/test.txt"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
-	})
-	if err == nil {
-		t.Fatal("expected error when FileReadEnabled=false, got nil")
-	}
-
-	if !errors.Is(err, errFileReadDisabled) {
-		t.Errorf("expected errFileReadDisabled, got: %v", err)
-	}
 }
 
 func TestCreatePaste_FileReadDisabled_AllowsContent(t *testing.T) {
 	t.Parallel()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
 		writeJSONPathResponse(t, w, "/CONTENT")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-	cfg.FileReadEnabled = false
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	}, func(cfg *Config) {
+		cfg.FileReadEnabled = false
+	})
 
 	content := "test content"
 
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content: &content,
-	})
+	resp, err := client.CreatePaste(t.Context(), &CreatePasteArgs{Content: &content})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -2867,57 +1931,13 @@ func TestCreatePaste_FileReadDisabled_AllowsContent(t *testing.T) {
 	}
 }
 
-func TestCreatePaste_FileReadDisabled_RejectsBothContentAndFilePath(t *testing.T) {
-	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.FileReadEnabled = false
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "test"
-	filePath := "/tmp/test.txt"
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content:  &content,
-		FilePath: &filePath,
-	})
-	if err == nil {
-		t.Fatal("expected error, got nil")
-	}
-
-	// Mutual exclusivity check takes priority over file read disabled check.
-	if !errors.Is(err, errBothContentAndFilePath) {
-		t.Errorf("expected errBothContentAndFilePath, got: %v", err)
-	}
-}
-
 func TestCreatePaste_FileMode_OpenError(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
+	allowedDir := createAllowedDir(t)
+	filePath := writeTestFile(t, allowedDir, "noread.txt", []byte("content"))
 
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	filePath := filepath.Join(allowedDir, "noread.txt")
-
-	err = os.WriteFile(filePath, []byte("content"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Remove read permission — os.Open should fail with EACCES while
-	// validateFilePath (EvalSymlinks) still succeeds.
-	err = os.Chmod(filePath, 0o000)
+	err := os.Chmod(filePath, 0o000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2930,22 +1950,11 @@ func TestCreatePaste_FileMode_OpenError(t *testing.T) {
 		t.Skip("skipping: running as root — permission checks are bypassed")
 	}
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &filePath,
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
-	if err == nil {
-		t.Fatal("expected error for unopenable file")
-	}
 
+	_, err = client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &filePath})
 	if !errors.Is(err, errFilePathCannotBeUsed) {
 		t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
 	}
@@ -2954,38 +1963,19 @@ func TestCreatePaste_FileMode_OpenError(t *testing.T) {
 func TestCreatePaste_FileMode_NonRegularFileRejected(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-
-	allowedDir := filepath.Join(tmpDir, "allowed")
-
-	err := os.Mkdir(allowedDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	allowedDir := createAllowedDir(t)
 	fifoPath := filepath.Join(allowedDir, "nonregular.fifo")
 
-	err = syscall.Mkfifo(fifoPath, 0o600)
+	err := syscall.Mkfifo(fifoPath, 0o600)
 	if err != nil {
 		t.Skipf("skipping: cannot create FIFO: %v", err)
 	}
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-	cfg.AllowedPaths = []string{allowedDir}
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
-		FilePath: &fifoPath,
+	client := newTestClient(t, nil, func(cfg *Config) {
+		cfg.AllowedPaths = []string{allowedDir}
 	})
-	if err == nil {
-		t.Fatal("expected error for non-regular file (FIFO)")
-	}
 
+	_, err = client.CreatePaste(t.Context(), &CreatePasteArgs{FilePath: &fifoPath})
 	if !errors.Is(err, errFilePathCannotBeUsed) {
 		t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
 	}
@@ -3068,7 +2058,7 @@ func TestCreatePaste_SymlinkSwapRace(t *testing.T) {
 		t.Fatalf("failed to create client: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	// Attacker goroutine: rapidly flips the victim file between a regular
@@ -3187,7 +2177,7 @@ func TestCreatePaste_SymlinkSwapRace_NoAllowedPaths(t *testing.T) {
 		t.Fatalf("failed to create client: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 
 	var racerDone sync.WaitGroup
 
@@ -3299,7 +2289,7 @@ func TestCreatePaste_FileMode_PostReadSizeCheck_Race(t *testing.T) {
 		t.Fatalf("failed to create client: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
 	// Writer goroutine: rapidly toggle file size between small and large.
@@ -3486,118 +2476,18 @@ func TestNormalizeExtension(t *testing.T) {
 	}
 }
 
-func TestCreatePaste_MarkdownRendered_WithDotExtension(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
-
-		if req["extension"] != "md" {
-			t.Errorf("expected extension 'md' after normalization, got %v", req["extension"])
-		}
-
-		writeJSONPathResponse(t, w, "/DOTMD.md")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "# Dot"
-	ext := ".md"
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content:   &content,
-		Extension: &ext,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if resp.MarkdownRendered != "/md/DOTMD.md" {
-		t.Errorf("expected MarkdownRendered '/md/DOTMD.md', got %q", resp.MarkdownRendered)
-	}
-
-	if resp.URL != "/DOTMD.md" {
-		t.Errorf("expected URL without double dot, got %q", resp.URL)
-	}
-}
-
-func TestCreatePaste_MarkdownRendered_WithUppercaseExtension(t *testing.T) {
-	t.Parallel()
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req map[string]any
-
-		err := json.NewDecoder(r.Body).Decode(&req)
-		if err != nil {
-			t.Fatalf("failed to decode request: %v", err)
-		}
-
-		if req["extension"] != "md" {
-			t.Errorf("expected extension 'md' after normalization, got %v", req["extension"])
-		}
-
-		writeJSONPathResponse(t, w, "/UCMD.md")
-	}))
-	defer server.Close()
-
-	cfg := DefaultConfig()
-	cfg.ServerURL = server.URL
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
-
-	content := "# UC"
-	ext := "MD"
-
-	resp, err := client.CreatePaste(context.Background(), &CreatePasteArgs{
-		Content:   &content,
-		Extension: &ext,
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-
-	if resp.MarkdownRendered != "/md/UCMD.md" {
-		t.Errorf("expected MarkdownRendered '/md/UCMD.md', got %q", resp.MarkdownRendered)
-	}
-}
-
 func TestCreatePaste_InvalidExtension_Rejected(t *testing.T) {
 	t.Parallel()
 
-	cfg := DefaultConfig()
-	cfg.ServerURL = "http://localhost:12345"
-
-	client, err := NewWastebinClient(cfg)
-	if err != nil {
-		t.Fatalf("failed to create client: %v", err)
-	}
+	client := newTestClient(t, nil)
 
 	content := "test"
 	badExt := "a/b"
 
-	_, err = client.CreatePaste(context.Background(), &CreatePasteArgs{
+	_, err := client.CreatePaste(t.Context(), &CreatePasteArgs{
 		Content:   &content,
 		Extension: &badExt,
 	})
-	if err == nil {
-		t.Fatal("expected error for invalid extension, got nil")
-	}
-
 	if !errors.Is(err, errInvalidExtension) {
 		t.Errorf("expected errInvalidExtension, got: %v", err)
 	}

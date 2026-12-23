@@ -166,11 +166,11 @@ func validateWastebinResponse(resp wastebinResponse) error {
 		return fmt.Errorf("%w: empty path", errInvalidWastebinResponse)
 	}
 
-	if !strings.HasPrefix(path, "/") {
+	clean, ok := strings.CutPrefix(path, "/")
+	if !ok {
 		return fmt.Errorf("%w: path must be relative, got %q", errInvalidWastebinResponse, path)
 	}
 
-	clean := strings.TrimPrefix(path, "/")
 	if clean == "" {
 		return fmt.Errorf("%w: path is missing paste ID", errInvalidWastebinResponse)
 	}
@@ -184,8 +184,8 @@ func buildPasteResponse(baseURL *url.URL, wastebinPath, ext string, passwordSet 
 
 	// Extract the ID from the path (strip the trailing extension).
 	id := cleanPath
-	if idx := strings.Index(cleanPath, "."); idx > 0 {
-		id = cleanPath[:idx]
+	if before, _, ok := strings.Cut(cleanPath, "."); ok && before != "" {
+		id = before
 	}
 
 	hostname := strings.TrimRight(baseURL.String(), "/")
@@ -240,9 +240,9 @@ func isConnectionError(err error) bool {
 
 // isDNSError checks if the error is a DNS resolution failure.
 func isDNSError(err error) bool {
-	var dnsErr *net.DNSError
+	_, ok := errors.AsType[*net.DNSError](err)
 
-	return errors.As(err, &dnsErr)
+	return ok
 }
 
 // isLoopbackHost checks whether the given host (with optional port) refers
