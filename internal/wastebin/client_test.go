@@ -2059,12 +2059,15 @@ func TestCreatePaste_SymlinkSwapRace(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	defer cancel()
 
 	// Attacker goroutine: rapidly flips the victim file between a regular
 	// file and a symlink to the blocked file.  The rapid switching creates
 	// a realistic TOCTOU window between validateFilePath and the open call.
-	go func() {
+	wg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -2080,7 +2083,7 @@ func TestCreatePaste_SymlinkSwapRace(t *testing.T) {
 			_ = os.Remove(victimFile)                                //nolint:errcheck // Test helper — best-effort
 			_ = os.WriteFile(victimFile, []byte(realContent), 0o600) //nolint:errcheck // Test helper — best-effort
 		}
-	}()
+	})
 
 	// Run many CreatePaste attempts.  Statistically, some will hit the
 	// window where validateFilePath sees the real file but open sees
@@ -2095,6 +2098,7 @@ func TestCreatePaste_SymlinkSwapRace(t *testing.T) {
 	}
 
 	cancel()
+	wg.Wait()
 
 	mu.Lock()
 	if blockedObserved {
@@ -2179,19 +2183,16 @@ func TestCreatePaste_SymlinkSwapRace_NoAllowedPaths(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 
-	var racerDone sync.WaitGroup
-
-	racerDone.Add(1)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer cancel()
 
 	// Attacker goroutine: rapidly flips flipDir between a real directory
 	// (containing the safe victim.txt) and a symlink to blockedDir (which
 	// also contains a victim.txt with blocked content).  A TOCTOU window
 	// exists between validateFilePath (which calls EvalSymlinks) and the
 	// openat+O_NOFOLLOW walk.
-	//nolint:modernize // sync.WaitGroup.Go doesn't exist; plain go+Add pattern
-	go func() {
-		defer racerDone.Done()
-
+	wg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -2208,7 +2209,7 @@ func TestCreatePaste_SymlinkSwapRace_NoAllowedPaths(t *testing.T) {
 				[]byte(safeContent), 0o600,
 			)
 		}
-	}()
+	})
 
 	for range 200 {
 		fp := victimPath
@@ -2219,7 +2220,7 @@ func TestCreatePaste_SymlinkSwapRace_NoAllowedPaths(t *testing.T) {
 	}
 
 	cancel()
-	racerDone.Wait()
+	wg.Wait()
 
 	mu.Lock()
 	if blockedObserved {
@@ -2290,12 +2291,15 @@ func TestCreatePaste_FileMode_PostReadSizeCheck_Race(t *testing.T) {
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
+
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	defer cancel()
 
 	// Writer goroutine: rapidly toggle file size between small and large.
 	largeContent := make([]byte, maxSize*3)
 
-	go func() {
+	wg.Go(func() {
 		for {
 			select {
 			case <-ctx.Done():
@@ -2306,7 +2310,7 @@ func TestCreatePaste_FileMode_PostReadSizeCheck_Race(t *testing.T) {
 			_ = os.WriteFile(filePath, largeContent, 0o600) //nolint:errcheck // Test helper — best-effort
 			_ = os.WriteFile(filePath, smallContent, 0o600) //nolint:errcheck // Test helper — best-effort
 		}
-	}()
+	})
 
 	for range 500 {
 		fp := filePath
@@ -2322,6 +2326,7 @@ func TestCreatePaste_FileMode_PostReadSizeCheck_Race(t *testing.T) {
 	}
 
 	cancel()
+	wg.Wait()
 
 	mu.Lock()
 	if oversizeUploaded {

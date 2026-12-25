@@ -147,11 +147,16 @@ func (c *WastebinClient) sendRequest(ctx context.Context, bodyBytes []byte) (*wa
 	defer closeResponseBody(resp)
 
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyLength)) //nolint:errcheck // read for diagnostics
+		readLimit := int64(maxErrorBodyLength)
+		if resp.StatusCode == http.StatusUnprocessableEntity {
+			readLimit = maxErrorBodyLength + 1
+		}
+
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, readLimit)) //nolint:errcheck // read for diagnostics
 		//nolint:errcheck // Best-effort drain; bounded to prevent OOM
 		_, _ = io.CopyN(io.Discard, resp.Body, drainLimit)
 
-		return nil, translateHTTPError(resp.StatusCode, string(bodyBytes))
+		return nil, translateHTTPError(resp.StatusCode, string(errBody))
 	}
 
 	// Read through a LimitReader to prevent unbounded allocation from
@@ -199,6 +204,10 @@ func (c *WastebinClient) sendRequest(ctx context.Context, bodyBytes []byte) (*wa
 // errors.Is matching. The wrapping format is produced here so readFileContent's
 // call sites and the docs-contract fixture share one source of truth.
 func wrapFilePathCannotBeUsed(underlying error) error {
+	if errors.Is(underlying, errFilePathCannotBeUsed) {
+		return underlying
+	}
+
 	return fmt.Errorf("%w: %w", errFilePathCannotBeUsed, underlying)
 }
 
