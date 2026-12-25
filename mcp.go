@@ -22,16 +22,13 @@ import (
 // (additive), and targets a configured Wastebin instance with scoped file
 // access rather than an open external domain.
 func newCreatePasteTool(schema json.RawMessage, description string) *mcp.Tool {
-	destructiveHint := false
-	openWorldHint := false
-
 	return &mcp.Tool{
 		Name:        "create_paste",
 		Description: description,
 		InputSchema: schema,
 		Annotations: &mcp.ToolAnnotations{
-			DestructiveHint: &destructiveHint,
-			OpenWorldHint:   &openWorldHint,
+			DestructiveHint: new(false),
+			OpenWorldHint:   new(false),
 		},
 	}
 }

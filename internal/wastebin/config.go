@@ -76,56 +76,27 @@ func ConfigFromEnv() (*Config, error) {
 
 	// Allowed paths (comma-separated absolute paths, resolved with EvalSymlinks + Clean).
 	if v := os.Getenv("WASTEBIN_MCP_ALLOWED_PATHS"); v != "" {
-		parts := strings.SplitSeq(v, ",")
-		for part := range parts {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-
-			resolved, err := resolveConfiguredPath("WASTEBIN_MCP_ALLOWED_PATHS", part)
-			if err != nil {
-				return nil, err
-			}
-
-			cfg.AllowedPaths = append(cfg.AllowedPaths, resolved)
+		allowed, err := parseAllowedPaths(v)
+		if err != nil {
+			return nil, err
 		}
+
+		cfg.AllowedPaths = allowed
 	}
 
 	// Blocked paths (comma-separated absolute paths; empty by default — the
 	// built-in blocklist handles system directories /etc,/proc,/sys,/dev).
 	// Each entry stores both the operator's original lexical form and the
-	// resolved (symlink-canonical) form.  The lexical form enables
+	// resolved (symlink-canonical) form. The lexical form enables
 	// pre-resolution matching against late-created symlinks; the resolved
 	// form matches what EvalSymlinks produces at request time.
 	if v := os.Getenv("WASTEBIN_MCP_BLOCKED_PATHS"); v != "" {
-		cfg.BlockedPaths = nil
-
-		parts := strings.SplitSeq(v, ",")
-		for part := range parts {
-			part = strings.TrimSpace(part)
-			if part == "" {
-				continue
-			}
-
-			lexical := filepath.Clean(part)
-			if !filepath.IsAbs(lexical) {
-				return nil, fmt.Errorf("%w: WASTEBIN_MCP_BLOCKED_PATHS entry %q", errConfiguredPathNotAbsolute, part)
-			}
-
-			resolved, err := filepath.EvalSymlinks(lexical)
-			if err != nil {
-				cfg.BlockedPaths = append(cfg.BlockedPaths, blockedPathEntry{
-					Lexical:  lexical,
-					Resolved: lexical,
-				})
-			} else {
-				cfg.BlockedPaths = append(cfg.BlockedPaths, blockedPathEntry{
-					Lexical:  lexical,
-					Resolved: filepath.Clean(resolved),
-				})
-			}
+		blocked, err := parseBlockedPaths(v)
+		if err != nil {
+			return nil, err
 		}
+
+		cfg.BlockedPaths = blocked
 	}
 
 	// Max content size.
@@ -169,13 +140,9 @@ func ConfigFromEnv() (*Config, error) {
 	}
 
 	// Disable built-in blocklist.
-	if v := os.Getenv("WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST"); v != "" {
-		b, parseErr := strconv.ParseBool(v)
-		if parseErr != nil {
-			return nil, fmt.Errorf("%w: %s", errInvalidDisableBuiltinBlocklist, v)
-		}
-
-		cfg.DisableBuiltinBlocklist = b
+	boolErr = parseBoolEnv("WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST", &cfg.DisableBuiltinBlocklist)
+	if boolErr != nil {
+		return nil, boolErr
 	}
 
 	// Allow insecure password over HTTP.
@@ -209,17 +176,58 @@ func parseBoolEnv(envName string, target *bool) error {
 	return nil
 }
 
-func resolveConfiguredPath(envName, rawPath string) (string, error) {
-	if !filepath.IsAbs(rawPath) {
-		return "", fmt.Errorf("%w: %s entry %q", errConfiguredPathNotAbsolute, envName, rawPath)
+func parseAllowedPaths(raw string) ([]string, error) {
+	var allowed []string
+
+	for part := range strings.SplitSeq(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+
+		if !filepath.IsAbs(part) {
+			return nil, fmt.Errorf("%w: WASTEBIN_MCP_ALLOWED_PATHS entry %q", errConfiguredPathNotAbsolute, part)
+		}
+
+		resolved, err := filepath.EvalSymlinks(part)
+		if err != nil {
+			return nil, fmt.Errorf("failed to resolve WASTEBIN_MCP_ALLOWED_PATHS path %q: %w", part, err)
+		}
+
+		allowed = append(allowed, filepath.Clean(resolved))
 	}
 
-	resolved, err := filepath.EvalSymlinks(rawPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to resolve %s path %q: %w", envName, rawPath, err)
+	return allowed, nil
+}
+
+func parseBlockedPaths(raw string) ([]blockedPathEntry, error) {
+	var blocked []blockedPathEntry
+
+	for part := range strings.SplitSeq(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+
+		lexical := filepath.Clean(part)
+		if !filepath.IsAbs(lexical) {
+			return nil, fmt.Errorf("%w: WASTEBIN_MCP_BLOCKED_PATHS entry %q", errConfiguredPathNotAbsolute, part)
+		}
+
+		entry := blockedPathEntry{
+			Lexical:  lexical,
+			Resolved: lexical,
+		}
+
+		resolved, err := filepath.EvalSymlinks(lexical)
+		if err == nil {
+			entry.Resolved = filepath.Clean(resolved)
+		}
+
+		blocked = append(blocked, entry)
 	}
 
-	return filepath.Clean(resolved), nil
+	return blocked, nil
 }
 
 // resolveAndValidateMounts resolves mount host paths with EvalSymlinks and
