@@ -1344,16 +1344,36 @@ func TestValidateFilePath_UserBlockedLateSymlink(t *testing.T) {
 
 	// Request a file through the symlink. The pre-resolution lexical check
 	// should catch it and block the request.
-	requestPath := filepath.Join(missingBlocked, "fake.txt")
+	t.Run("via late symlink", func(t *testing.T) {
+		t.Parallel()
 
-	_, err = validateFilePath(requestPath, cfg)
-	if err == nil {
-		t.Fatal("expected error for late-created symlink bypassing blocklist, got nil")
-	}
+		requestPath := filepath.Join(missingBlocked, "fake.txt")
 
-	if !errors.Is(err, errUserBlockedPath) {
-		t.Errorf("expected errUserBlockedPath, got: %v", err)
-	}
+		_, err := validateFilePath(requestPath, cfg)
+		if err == nil {
+			t.Fatal("expected error for late-created symlink bypassing blocklist, got nil")
+		}
+
+		if !errors.Is(err, errUserBlockedPath) {
+			t.Errorf("expected errUserBlockedPath, got: %v", err)
+		}
+	})
+
+	// Accessing the target directory directly (not through the symlink)
+	// should NOT be blocked — the operator only blocked the symlink path,
+	// not the real target.
+	t.Run("via direct target", func(t *testing.T) {
+		t.Parallel()
+
+		result, err := validateFilePath(targetFile, cfg)
+		if err != nil {
+			t.Fatalf("expected direct target access to be allowed, got: %v", err)
+		}
+
+		if result != filepath.Clean(targetFile) {
+			t.Errorf("expected %q, got %q", filepath.Clean(targetFile), result)
+		}
+	})
 }
 
 func TestValidateFilePath_UserBlockedLateSymlinkNotExist(t *testing.T) {
@@ -1382,52 +1402,6 @@ func TestValidateFilePath_UserBlockedLateSymlinkNotExist(t *testing.T) {
 
 	if !errors.Is(err, errUserBlockedPath) {
 		t.Errorf("expected errUserBlockedPath, got: %v", err)
-	}
-}
-
-func TestValidateFilePath_UserBlockedLateSymlinkDirectTargetAccess(t *testing.T) {
-	t.Parallel()
-	// Accessing the target directory directly (not through the symlink)
-	// should NOT be blocked — the operator only blocked the symlink path,
-	// not the real target.
-	tmpDir := t.TempDir()
-
-	targetDir := filepath.Join(tmpDir, "target")
-
-	err := os.Mkdir(targetDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	targetFile := filepath.Join(targetDir, "fake.txt")
-
-	err = os.WriteFile(targetFile, []byte("leaked"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	missingBlocked := filepath.Join(tmpDir, "blocked")
-
-	// Late-create the symlink (so ConfigFromEnv stored only the lexical form).
-	err = os.Symlink(targetDir, missingBlocked)
-	if err != nil {
-		t.Skipf("symlink not supported: %v", err)
-	}
-
-	cfg := &Config{
-		BlockedPaths: []blockedPathEntry{
-			{Lexical: missingBlocked, Resolved: missingBlocked},
-		},
-	}
-
-	// Access the target directory directly — should NOT be blocked.
-	result, err := validateFilePath(targetFile, cfg)
-	if err != nil {
-		t.Fatalf("expected direct target access to be allowed, got: %v", err)
-	}
-
-	if result != filepath.Clean(targetFile) {
-		t.Errorf("expected %q, got %q", filepath.Clean(targetFile), result)
 	}
 }
 
@@ -1501,40 +1475,6 @@ func TestValidateFilePath_UserBlockedSymlinkAlias(t *testing.T) {
 	})
 }
 
-func TestValidateFilePath_NormalNonSymlinkDescendant(t *testing.T) {
-	t.Parallel()
-	// Normal non-symlink descendant should still be blocked by the
-	// post-resolution check.
-	tmpDir := t.TempDir()
-
-	secretDir := filepath.Join(tmpDir, "secret")
-
-	err := os.Mkdir(secretDir, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	secretFile := filepath.Join(secretDir, "data.txt")
-
-	err = os.WriteFile(secretFile, []byte("s3kr1t"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cfg := &Config{
-		BlockedPaths: []blockedPathEntry{blockedEntry(secretDir)},
-	}
-
-	_, err = validateFilePath(secretFile, cfg)
-	if err == nil {
-		t.Fatal("expected error for normal non-symlink descendant, got nil")
-	}
-
-	if !errors.Is(err, errUserBlockedPath) {
-		t.Errorf("expected errUserBlockedPath, got: %v", err)
-	}
-}
-
 func TestValidateFilePath_UserBlockedRelativePath(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -1583,7 +1523,8 @@ func TestValidateFilePath_UserBlockedSymlinkRetargeted(t *testing.T) {
 	t.Parallel()
 	// Issue #203: when a startup-existing symlink is later retargeted
 	// to a different directory, the lexical entry (the symlink name)
-	// must still block access through it.
+	// must still block access through it, while direct access to the
+	// new target remains allowed.
 	tmpDir := t.TempDir()
 
 	originalTarget := filepath.Join(tmpDir, "original")
@@ -1641,80 +1582,34 @@ func TestValidateFilePath_UserBlockedSymlinkRetargeted(t *testing.T) {
 
 	// Access through the retargeted symlink — the lexical check must
 	// catch it (the request path starts with the blocked lexical entry).
-	requestPath := filepath.Join(symlinkPath, "leaked.txt")
+	t.Run("via retargeted symlink", func(t *testing.T) {
+		t.Parallel()
 
-	_, err = validateFilePath(requestPath, cfg)
-	if err == nil {
-		t.Fatal("expected error for retargeted symlink, got nil")
-	}
+		requestPath := filepath.Join(symlinkPath, "leaked.txt")
 
-	if !errors.Is(err, errUserBlockedPath) {
-		t.Errorf("expected errUserBlockedPath, got: %v", err)
-	}
-}
+		_, err := validateFilePath(requestPath, cfg)
+		if err == nil {
+			t.Fatal("expected error for retargeted symlink, got nil")
+		}
 
-func TestValidateFilePath_UserBlockedSymlinkRetargetedDirectTargetAccess(t *testing.T) {
-	t.Parallel()
+		if !errors.Is(err, errUserBlockedPath) {
+			t.Errorf("expected errUserBlockedPath, got: %v", err)
+		}
+	})
+
 	// After retargeting, direct access to the new target (not through
 	// the symlink) should NOT be blocked — the operator only blocked
 	// the symlink path, not the new target.
-	tmpDir := t.TempDir()
+	t.Run("via direct new target", func(t *testing.T) {
+		t.Parallel()
 
-	originalTarget := filepath.Join(tmpDir, "original")
+		result, err := validateFilePath(newFile, cfg)
+		if err != nil {
+			t.Fatalf("expected direct access to retarget destination to be allowed, got: %v", err)
+		}
 
-	err := os.Mkdir(originalTarget, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	symlinkPath := filepath.Join(tmpDir, "blocked")
-
-	err = os.Symlink(originalTarget, symlinkPath)
-	if err != nil {
-		t.Skipf("symlink not supported: %v", err)
-	}
-
-	cfg := &Config{
-		BlockedPaths: []blockedPathEntry{
-			{
-				Lexical:  filepath.Clean(symlinkPath),
-				Resolved: filepath.Clean(originalTarget),
-			},
-		},
-	}
-
-	newTarget := filepath.Join(tmpDir, "newtarget")
-
-	err = os.Mkdir(newTarget, 0o750)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	newFile := filepath.Join(newTarget, "leaked.txt")
-
-	err = os.WriteFile(newFile, []byte("retargeted"), 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Retarget the symlink.
-	err = os.Remove(symlinkPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = os.Symlink(newTarget, symlinkPath)
-	if err != nil {
-		t.Skipf("symlink not supported: %v", err)
-	}
-
-	// Direct access to the new target — should NOT be blocked.
-	result, err := validateFilePath(newFile, cfg)
-	if err != nil {
-		t.Fatalf("expected direct access to retarget destination to be allowed, got: %v", err)
-	}
-
-	if result != filepath.Clean(newFile) {
-		t.Errorf("expected %q, got %q", filepath.Clean(newFile), result)
-	}
+		if result != filepath.Clean(newFile) {
+			t.Errorf("expected %q, got %q", filepath.Clean(newFile), result)
+		}
+	})
 }

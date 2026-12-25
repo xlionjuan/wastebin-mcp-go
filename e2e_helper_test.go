@@ -7,10 +7,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,13 +19,6 @@ import (
 
 	"wastebin-mcp-go/internal/wastebin"
 )
-
-// stderrBuffer is the interface for capturing stderr output from a running
-// MCP subprocess. Both *bytes.Buffer and *safeBuffer satisfy it.
-type stderrBuffer interface {
-	String() string
-	io.Writer
-}
 
 // safeBuffer is a thread-safe wrapper around bytes.Buffer for use when a
 // subprocess writes to the buffer concurrently with test goroutines.
@@ -128,13 +121,16 @@ func e2eMCPBinaryPath(t *testing.T) string {
 	return e2eBinaryPath
 }
 
-// buildE2EMCPBinary compiles the binary and returns its path.
-func buildE2EMCPBinary(ctx context.Context, t *testing.T) string {
+// requireWastebinURL returns WASTEBIN_SERVER_URL or skips the test when unset.
+func requireWastebinURL(t *testing.T) string {
 	t.Helper()
 
-	_ = ctx // cached build does not use per-call context
+	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
+	if wastebinURL == "" {
+		t.Skip("WASTEBIN_SERVER_URL not set")
+	}
 
-	return e2eMCPBinaryPath(t)
+	return wastebinURL
 }
 
 // e2eMCPEnv builds the environment variables for an MCP stdio session.
@@ -145,25 +141,11 @@ func e2eMCPEnv(wastebinURL string, extra ...string) []string {
 	return env
 }
 
-// removeEnv returns a copy of env with the variable named key removed.
-func removeEnv(env []string, key string) []string {
-	var result []string
-
-	prefix := key + "="
-	for _, e := range env {
-		if !strings.HasPrefix(e, prefix) {
-			result = append(result, e)
-		}
-	}
-
-	return result
-}
-
 // newMCPSession creates an MCP client, connects over stdio, and returns the
 // session. The caller is responsible for cleanup.
 func newMCPSession(
 	ctx context.Context, t *testing.T, cmd *exec.Cmd,
-	stderr stderrBuffer, clientName string,
+	stderr *safeBuffer, clientName string,
 ) *mcp.ClientSession {
 	t.Helper()
 
@@ -182,14 +164,13 @@ func newMCPSession(
 
 // startMCPSession starts an MCP stdio session with shared lifecycle. It
 // resolves the binary path, builds the command, connects, and registers
-// cleanup. Returns the session, stderr buffer, and command (for optional
-// post-cleanup inspection).
+// cleanup. Returns the session and stderr buffer.
 //
 // This helper uses the client name "wastebin-mcp-go-e2e-test".
 func startMCPSession(
 	ctx context.Context, t *testing.T, wastebinURL string,
 	extraEnv ...string,
-) (*mcp.ClientSession, *safeBuffer, *exec.Cmd) { //nolint:unparam // test helper returns cmd for optional caller use
+) (*mcp.ClientSession, *safeBuffer) {
 	t.Helper()
 
 	binaryPath := e2eMCPBinaryPath(t)
@@ -221,7 +202,7 @@ func startMCPSession(
 	session = newMCPSession(ctx, t, cmd, &stderr, "wastebin-mcp-go-e2e-test")
 	t.Log("MCP stdio session connected")
 
-	return session, &stderr, cmd
+	return session, &stderr
 }
 
 // =============================================================================
@@ -234,7 +215,7 @@ func createPaste(
 	t *testing.T,
 	session *mcp.ClientSession,
 	arguments map[string]any,
-	stderr stderrBuffer,
+	stderr *safeBuffer,
 ) *mcp.CallToolResult {
 	t.Helper()
 
@@ -256,7 +237,7 @@ func requirePasteResponse(
 	t *testing.T,
 	session *mcp.ClientSession,
 	arguments map[string]any,
-	stderr stderrBuffer,
+	stderr *safeBuffer,
 	name string,
 ) wastebin.PasteResponse {
 	t.Helper()
@@ -277,7 +258,7 @@ func requirePasteResponse(
 }
 
 // parsePasteResponse unmarshals the tool result text into a PasteResponse.
-func parsePasteResponse(t *testing.T, result *mcp.CallToolResult, stderr stderrBuffer) wastebin.PasteResponse {
+func parsePasteResponse(t *testing.T, result *mcp.CallToolResult, stderr *safeBuffer) wastebin.PasteResponse {
 	t.Helper()
 
 	text := toolText(t, result)
@@ -296,7 +277,7 @@ func parsePasteResponse(t *testing.T, result *mcp.CallToolResult, stderr stderrB
 // its InputSchema contains the expected properties. The expected properties are
 // based on the default configuration (WASTEBIN_MCP_FILE_READ_ENABLED=false), so
 // file_path and translate_sandbox_path are excluded from the schema.
-func findCreatePasteTool(ctx context.Context, t *testing.T, session *mcp.ClientSession, stderr stderrBuffer) *mcp.Tool {
+func findCreatePasteTool(ctx context.Context, t *testing.T, session *mcp.ClientSession, stderr *safeBuffer) *mcp.Tool {
 	t.Helper()
 
 	tools, err := session.ListTools(ctx, nil)
@@ -352,33 +333,14 @@ func findCreatePasteTool(ctx context.Context, t *testing.T, session *mcp.ClientS
 	if !hasRequired {
 		t.Fatal("create_paste InputSchema has no 'required' field")
 	}
+
 	switch req := requiredRaw.(type) {
 	case []any:
-		found := false
-
-		for _, r := range req {
-			if r == "content" {
-				found = true
-
-				break
-			}
-		}
-
-		if !found {
+		if !slices.Contains(req, any("content")) {
 			t.Errorf("create_paste InputSchema required does not include 'content'; got %v", req)
 		}
 	case []string:
-		found := false
-
-		for _, r := range req {
-			if r == "content" {
-				found = true
-
-				break
-			}
-		}
-
-		if !found {
+		if !slices.Contains(req, "content") {
 			t.Errorf("create_paste InputSchema required does not include 'content'; got %v", req)
 		}
 	default:
@@ -419,7 +381,7 @@ func toolTextFromResult(result *mcp.CallToolResult) (string, bool) {
 // Schema assertion helpers
 // =============================================================================
 
-func requireSchemaMap(t *testing.T, schema any, stderr stderrBuffer) map[string]any {
+func requireSchemaMap(t *testing.T, schema any, stderr *safeBuffer) map[string]any {
 	t.Helper()
 
 	if schemaMap, ok := schema.(map[string]any); ok {
@@ -439,28 +401,4 @@ func requireSchemaMap(t *testing.T, schema any, stderr stderrBuffer) map[string]
 	}
 
 	return schemaMap
-}
-
-func requireProperty(t *testing.T, props map[string]any, name string, stderr stderrBuffer) map[string]any {
-	t.Helper()
-
-	prop, ok := props[name].(map[string]any)
-	if !ok {
-		t.Fatalf("schema property %q type = %T, want map[string]any"+
-			"\nproperties: %#v\nstderr:\n%s", name, props[name], props, stderr.String())
-	}
-
-	return prop
-}
-
-// schemaNumber extracts a JSON number field as float64. It returns 0 when the
-// field is missing or not a number so callers can decide whether to enforce
-// presence separately.
-func schemaNumber(prop map[string]any, field string) float64 {
-	v, ok := prop[field].(float64)
-	if !ok {
-		return 0
-	}
-
-	return v
 }

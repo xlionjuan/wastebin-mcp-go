@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -26,10 +25,7 @@ func startMCPLifecycleSession(
 ) (*mcp.ClientSession, *safeBuffer, *exec.Cmd) {
 	t.Helper()
 
-	binaryPath := os.Getenv("E2E_MCP_BINARY")
-	if binaryPath == "" {
-		binaryPath = buildE2EMCPBinary(ctx, t)
-	}
+	binaryPath := e2eMCPBinaryPath(t)
 
 	t.Logf("using MCP binary: %s", binaryPath)
 
@@ -45,71 +41,51 @@ func startMCPLifecycleSession(
 	return session, &stderr, cmd
 }
 
-func TestMCPLifecycle_SIGINTGracefulShutdown(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
+func TestMCPLifecycle_SignalGracefulShutdown(t *testing.T) {
+	wastebinURL := requireWastebinURL(t)
+
+	tests := []struct {
+		name string
+		sig  syscall.Signal
+	}{
+		{name: "SIGINT", sig: syscall.SIGINT},
+		{name: "SIGTERM", sig: syscall.SIGTERM},
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
 
-	session, stderr, cmd := startMCPLifecycleSession(ctx, t, wastebinURL)
+			session, stderr, cmd := startMCPLifecycleSession(ctx, t, wastebinURL)
 
-	defer func() {
-		// Kill the subprocess only if it is still running (test failed).
-		// Do NOT call session.Close or cmd.Wait here: the SDK's cleanup
-		// goroutine calls pipeRWC.Close → cmd.Wait internally when the
-		// process exits; we must not race with that.
-		if cmd.Process != nil && cmd.ProcessState == nil {
-			_ = cmd.Process.Kill() //nolint:errcheck // best-effort cleanup
-		}
-	}()
+			defer func() {
+				// Kill the subprocess only if it is still running (test failed).
+				// Do NOT call session.Close or cmd.Wait here: the SDK's cleanup
+				// goroutine calls pipeRWC.Close → cmd.Wait internally when the
+				// process exits; we must not race with that.
+				if cmd.Process != nil && cmd.ProcessState == nil {
+					_ = cmd.Process.Kill() //nolint:errcheck // best-effort cleanup
+				}
+			}()
 
-	err := cmd.Process.Signal(syscall.SIGINT)
-	if err != nil {
-		t.Fatalf("send SIGINT to MCP process: %v\nstderr:\n%s", err, stderr.String())
+			err := cmd.Process.Signal(tt.sig)
+			if err != nil {
+				t.Fatalf("send %s to MCP process: %v\nstderr:\n%s", tt.name, err, stderr.String())
+			}
+
+			// Wait for the session to close naturally. The signal causes the server
+			// to exit; the SDK picks up EOF on stdout, runs pipeRWC.Close (which
+			// calls cmd.Wait), and closes the connection. session.Wait returns the
+			// result — without us calling cmd.Wait or session.Close from the test.
+			waitErr := waitForSessionClose(ctx, t, session, stderr)
+			assertCleanSessionClose(t, waitErr, stderr, tt.name)
+		})
 	}
-
-	// Wait for the session to close naturally. The signal causes the server
-	// to exit; the SDK picks up EOF on stdout, runs pipeRWC.Close (which
-	// calls cmd.Wait), and closes the connection. session.Wait returns the
-	// result — without us calling cmd.Wait or session.Close from the test.
-	waitErr := waitForSessionClose(ctx, t, session, stderr)
-	assertCleanSessionClose(t, waitErr, stderr, "SIGINT")
-}
-
-func TestMCPLifecycle_SIGTERMGracefulShutdown(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
-
-	session, stderr, cmd := startMCPLifecycleSession(ctx, t, wastebinURL)
-
-	defer func() {
-		if cmd.Process != nil && cmd.ProcessState == nil {
-			_ = cmd.Process.Kill() //nolint:errcheck // best-effort cleanup
-		}
-	}()
-
-	err := cmd.Process.Signal(syscall.SIGTERM)
-	if err != nil {
-		t.Fatalf("send SIGTERM to MCP process: %v\nstderr:\n%s", err, stderr.String())
-	}
-
-	waitErr := waitForSessionClose(ctx, t, session, stderr)
-	assertCleanSessionClose(t, waitErr, stderr, "SIGTERM")
 }
 
 func TestMCPLifecycle_InvalidJSONAfterInitialize(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -176,28 +152,20 @@ func runRawFirstMessageScenario(
 }
 
 func TestMCPFirstMessage_ServerDiscoverAccepted(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	// A go-sdk v1.7.0+ client probes server/discover as its first message on
 	// stdio (SEP-2575). The stdin gate must accept it.
-	out := runRawFirstMessageScenario(ctx, t, wastebinURL, validMCPDiscover, `"supportedVersions"`, "server/discover first request")
-
-	if !strings.Contains(out, `"result"`) {
-		t.Fatalf("server/discover did not produce a result\nstdout:\n%s", out)
-	}
+	runRawFirstMessageScenario(
+		ctx, t, wastebinURL, validMCPDiscover, `"supportedVersions"`, "server/discover first request",
+	)
 }
 
 func TestMCPFirstMessage_StatelessFirstRequestAccepted(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -213,10 +181,7 @@ func TestMCPFirstMessage_StatelessFirstRequestAccepted(t *testing.T) {
 }
 
 func TestMCPFirstMessage_StatelessToolsCallFirstRequestAccepted(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -233,11 +198,7 @@ func TestMCPFirstMessage_StatelessToolsCallFirstRequestAccepted(t *testing.T) {
 		t.Fatalf("test setup: expected wire size above the old fixed 1 MiB cap, got %d", len(msg))
 	}
 
-	out := runRawFirstMessageScenario(ctx, t, wastebinURL, msg, `"result"`, "stateless tools/call first request")
-
-	if !strings.Contains(out, `"result"`) {
-		t.Fatalf("tools/call did not produce a result\nstdout:\n%s", out)
-	}
+	runRawFirstMessageScenario(ctx, t, wastebinURL, msg, `"result"`, "stateless tools/call first request")
 }
 
 // waitForStdoutContains polls stdout until it contains want, failing the test
@@ -288,10 +249,7 @@ func startRawMCPProcess(
 ) (*exec.Cmd, io.WriteCloser, *safeBuffer, *safeBuffer) {
 	t.Helper()
 
-	binaryPath := os.Getenv("E2E_MCP_BINARY")
-	if binaryPath == "" {
-		binaryPath = buildE2EMCPBinary(ctx, t)
-	}
+	binaryPath := e2eMCPBinaryPath(t)
 
 	t.Logf("using MCP binary: %s", binaryPath)
 
@@ -393,9 +351,8 @@ func assertAcceptableExitCode(
 		return
 	}
 
-	var exitErr *exec.ExitError
-
-	if !errors.As(waitErr, &exitErr) {
+	exitErr, ok := errors.AsType[*exec.ExitError](waitErr)
+	if !ok {
 		t.Fatalf("unexpected wait error after %s: %v\nstderr:\n%s", label, waitErr, stderr.String())
 	}
 
@@ -420,9 +377,7 @@ func assertCleanSessionClose(
 		return
 	}
 
-	var exitErr *exec.ExitError
-
-	if errors.As(closeErr, &exitErr) {
+	if exitErr, ok := errors.AsType[*exec.ExitError](closeErr); ok {
 		if exitErr.ExitCode() == 0 {
 			return
 		}

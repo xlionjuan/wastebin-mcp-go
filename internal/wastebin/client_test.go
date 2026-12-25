@@ -1558,19 +1558,15 @@ func TestShouldTranslateSandboxPath(t *testing.T) {
 			name:        "with mounts, transparent false, requested false",
 			mounts:      []SandboxMount{{HostPath: "/host", SandboxPath: "/sandbox"}},
 			transparent: false,
-			requested:   new(bool),
+			requested:   new(false),
 			want:        false,
 		},
 		{
 			name:        "opt-in: with mounts, requested true",
 			mounts:      []SandboxMount{{HostPath: "/host", SandboxPath: "/sandbox"}},
 			transparent: false,
-			requested: func() *bool {
-				b := true
-
-				return &b
-			}(),
-			want: true,
+			requested:   new(true),
+			want:        true,
 		},
 		{
 			name:        "transparent: with mounts, requested nil",
@@ -1582,19 +1578,15 @@ func TestShouldTranslateSandboxPath(t *testing.T) {
 			name:        "transparent: with mounts, requested false (redundant but should still translate)",
 			mounts:      []SandboxMount{{HostPath: "/host", SandboxPath: "/sandbox"}},
 			transparent: true,
-			requested:   new(bool),
+			requested:   new(false),
 			want:        true,
 		},
 		{
 			name:        "transparent + explicit opt-in: with mounts, requested true",
 			mounts:      []SandboxMount{{HostPath: "/host", SandboxPath: "/sandbox"}},
 			transparent: true,
-			requested: func() *bool {
-				v := true
-
-				return &v
-			}(),
-			want: true,
+			requested:   new(true),
+			want:        true,
 		},
 	}
 
@@ -2336,15 +2328,16 @@ func TestCreatePaste_FileMode_PostReadSizeCheck_Race(t *testing.T) {
 
 // TestCreatePaste_FileMode_AllowedRootParentSymlinkSwap verifies that an
 // ALLOWED_PATHS parent-directory symlink swap does NOT cause blocked content
-// to be uploaded.  Unlike the race-based tests (which rely on timing), this
+// to be uploaded. Unlike the race-based tests (which rely on timing), this
 // test is deterministic: the symlink swap happens BEFORE openFileResolved is
-// called.  findAllowedRoot performs string-based matching and still considers
-// the path allowed, but the openat+O_NOFOLLOW walk from / rejects the
-// symlinked intermediate component with ELOOP, causing openFileResolved to
-// fail rather than follow the symlink to the blocked tree.
-//
-//nolint:paralleltest // Uses shared filesystem
+// called. isAllowedPath performs string-based matching and still considers
+// the path allowed, but the openat(2) walk from / with O_NOFOLLOW|O_DIRECTORY
+// rejects the symlinked intermediate component with ENOTDIR (mapped to
+// errFilePathCannotBeUsed) rather than following the symlink to the blocked
+// tree.
 func TestCreatePaste_FileMode_AllowedRootParentSymlinkSwap(t *testing.T) {
+	t.Parallel()
+
 	tmpDir := t.TempDir()
 
 	// Directory structure:
@@ -2398,9 +2391,9 @@ func TestCreatePaste_FileMode_AllowedRootParentSymlinkSwap(t *testing.T) {
 	}
 
 	// Call openFileResolved with allowedPaths set to the original allowed dir.
-	// findAllowedRoot uses string matching and still accepts resolvedPath.
-	// But the openat+O_NOFOLLOW walk from / will fail on the "real-parent"
-	// component because it is now a symlink.  The test asserts an error.
+	// isAllowedPath uses string matching and still accepts resolvedPath, while
+	// openat(2) with O_NOFOLLOW|O_DIRECTORY fails on "real-parent" because it
+	// is now a symlink (ENOTDIR -> errFilePathCannotBeUsed).
 	f, openErr := openFileResolved(resolvedPath, []string{allowedDir})
 	if openErr == nil {
 		_ = f.Close() //nolint:errcheck // Cleanup; not relevant to the assertion
@@ -2408,14 +2401,8 @@ func TestCreatePaste_FileMode_AllowedRootParentSymlinkSwap(t *testing.T) {
 		t.Fatal("expected error after parent-directory symlink swap, got nil")
 	}
 
-	// Also verify: if we bypass the regex test and try to open resolvedPath
-	// directly through openFileResolved a second time, it should also fail
-	// for the same reason (intermediate component is a symlink).
-	f2, openErr2 := openFileResolved(resolvedPath, []string{allowedDir})
-	if openErr2 == nil {
-		_ = f2.Close() //nolint:errcheck // Cleanup
-
-		t.Error("expected error even on second call — symlink should still be rejected")
+	if !errors.Is(openErr, errFilePathCannotBeUsed) {
+		t.Errorf("expected errFilePathCannotBeUsed, got: %v", openErr)
 	}
 }
 
