@@ -91,6 +91,42 @@ func NewWastebinClient(cfg *Config) (*WastebinClient, error) {
 	}, nil
 }
 
+// newHTTPClient creates an HTTP client with secure defaults.
+func newHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout: clientTimeout,
+		Transport: &http.Transport{
+			DialContext: (&net.Dialer{
+				Timeout:   dialTimeout,
+				KeepAlive: keepAlive,
+			}).DialContext,
+			TLSHandshakeTimeout:   tlsHandshakeTimeout,
+			ResponseHeaderTimeout: responseHeaderTimeout,
+			IdleConnTimeout:       idleConnTimeout,
+			MaxIdleConns:          maxIdleConns,
+			MaxIdleConnsPerHost:   maxIdleConnsPerHost,
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return errTooManyRedirects
+			}
+
+			if len(via) > 0 {
+				prev := via[len(via)-1]
+				if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
+					return errRedirectDifferentHost
+				}
+
+				if prev.URL.Scheme == schemeHTTPS && req.URL.Scheme == schemeHTTP {
+					return errRedirectSchemeDowngrade
+				}
+			}
+
+			return nil
+		},
+	}
+}
+
 // checkContentSize verifies that the content does not exceed the maximum
 // allowed size.
 func checkContentSize(content string, maxSize int64) error {
@@ -121,23 +157,6 @@ func parseExpires(expiresStr *string, defaultExpires int) (int, error) {
 	}
 
 	return expires, nil
-}
-
-// resolveContentMode extracts content and normalizes the extension for content
-// mode pastes.
-func resolveContentMode(args *CreatePasteArgs) (string, string, error) {
-	content := *args.Content
-
-	if args.Extension != nil {
-		ext, err := normalizeExtension(*args.Extension)
-		if err != nil {
-			return "", "", err
-		}
-
-		return content, ext, nil
-	}
-
-	return content, "", nil
 }
 
 // normalizeExtension normalizes a caller-provided extension for use in Wastebin

@@ -51,12 +51,12 @@ func hasPathTraversal(path string) bool {
 	return false
 }
 
-// hasComponentBlockedIn reports whether any component of path matches the
-// given blocked components. Path is split by "/". This is the consolidated
-// component matching function that replaces the separate raw/resolved matchers.
-func hasComponentBlockedIn(path string, components []string) (string, bool) {
+// hasBlockedComponent reports whether any "/"-separated component of path
+// matches builtinBlockedComponents without re-normalizing backslashes. Used on
+// post-resolution paths where OS-native path semantics apply.
+func hasBlockedComponent(path string) (string, bool) {
 	for part := range strings.SplitSeq(path, "/") {
-		if slices.Contains(components, part) {
+		if slices.Contains(builtinBlockedComponents, part) {
 			return part, true
 		}
 	}
@@ -69,7 +69,7 @@ func hasComponentBlockedIn(path string, components []string) (string, bool) {
 // cases where a blocked component (e.g. .ssh) is a symlink to an unaffected
 // directory name.
 func hasComponentBlocked(path string) (string, bool) {
-	return hasComponentBlockedIn(normalizePath(path), builtinBlockedComponents)
+	return hasBlockedComponent(normalizePath(path))
 }
 
 // isAllowedPath checks if a resolved (cleaned, absolute) path falls under
@@ -242,7 +242,7 @@ func validateFilePath(rawPath string, cfg *Config) (resolvedPath string, err err
 		// ALLOWED_PATHS bypasses the prefix blocklist and user blocklist,
 		// but not the sensitive component blocklist.
 		if !cfg.DisableBuiltinBlocklist {
-			if reason, blocked := hasComponentBlockedIn(resolvedPath, builtinBlockedComponents); blocked {
+			if reason, blocked := hasBlockedComponent(resolvedPath); blocked {
 				return "", newBlockedComponentError(reason)
 			}
 		}
@@ -256,7 +256,7 @@ func validateFilePath(rawPath string, cfg *Config) (resolvedPath string, err err
 			return "", newBlockedPrefixError(prefix)
 		}
 
-		if reason, blocked := hasComponentBlockedIn(resolvedPath, builtinBlockedComponents); blocked {
+		if reason, blocked := hasBlockedComponent(resolvedPath); blocked {
 			return "", newBlockedComponentError(reason)
 		}
 	}

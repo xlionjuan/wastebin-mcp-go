@@ -784,7 +784,7 @@ func TestValidateFilePath_SymlinkEscapeFromAllowed(t *testing.T) {
 }
 
 // ──────────────────────────────────────────────
-// hasComponentBlocked / hasComponentBlockedIn tests
+// hasComponentBlocked tests
 // ──────────────────────────────────────────────
 
 func TestHasComponentBlocked(t *testing.T) {
@@ -822,35 +822,6 @@ func TestHasComponentBlocked(t *testing.T) {
 			if blocked != tt.wantBlocked || reason != tt.wantReason {
 				t.Errorf(
 					"hasComponentBlocked(%q) = (%q, %v), want (%q, %v)",
-					tt.path, reason, blocked, tt.wantReason, tt.wantBlocked,
-				)
-			}
-		})
-	}
-}
-
-func TestHasComponentBlockedIn(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name        string
-		path        string
-		wantReason  string
-		wantBlocked bool
-	}{
-		{name: ".ssh on /etc", path: "/etc/.ssh", wantReason: ".ssh", wantBlocked: true},
-		{name: ".aws component", path: "/home/user/.aws/credentials", wantReason: ".aws", wantBlocked: true},
-		{name: "clean path", path: "/home/user/documents/report.txt", wantBlocked: false},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			reason, blocked := hasComponentBlockedIn(tt.path, builtinBlockedComponents)
-			if blocked != tt.wantBlocked || reason != tt.wantReason {
-				t.Errorf(
-					"hasComponentBlockedIn(%q) = (%q, %v), want (%q, %v)",
 					tt.path, reason, blocked, tt.wantReason, tt.wantBlocked,
 				)
 			}

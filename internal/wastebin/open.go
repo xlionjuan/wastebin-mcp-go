@@ -11,37 +11,25 @@ import (
 
 // Sentinel errors are defined in errors.go.
 
-// openFileResolved opens a file with symlink-safe semantics:
-//   - When allowed paths are configured, uses openat(2) with O_NOFOLLOW from each
-//     candidate root directory's pinned fd, so that a post-validation symlink swap
-//     can only cause the open to fail (ELOOP) rather than follow a symlink to a
-//     blocked path.
-//   - When no allowed paths are configured, walks every path component from the
-//     root directory / using openat(2) with O_NOFOLLOW, providing the same level
-//     of protection against intermediate symlink swaps.
+// openFileResolved opens resolvedPath with symlink-safe semantics after
+// verifying it is under one of the allowed roots (defaulting to "/" when
+// allowedPaths is empty). Instead of opening an allowed root path directly
+// (which would be subject to a TOCTOU race if an intermediate parent directory
+// is swapped to a symlink), it opens / with O_NOFOLLOW and walks every path
+// component via openat(2) with O_NOFOLLOW. Any symlink swap causes openat to
+// fail (ENOTDIR mapped to errFilePathCannotBeUsed for intermediate components
+// with O_DIRECTORY on Linux, ELOOP for the final component) instead of
+// following the symlink.
 func openFileResolved(resolvedPath string, allowedPaths []string) (*os.File, error) {
-	if len(allowedPaths) > 0 {
-		return openFileFromRoot(resolvedPath, allowedPaths)
+	if len(allowedPaths) == 0 {
+		allowedPaths = []string{"/"}
 	}
 
-	// Walk from / with openat+O_NOFOLLOW so that no component — intermediate
-	// or final — can be a symlink.  This is equivalent to treating "/" as
-	// the implicit allowed root.
-	return openFileFromRoot(resolvedPath, []string{"/"})
-}
-
-// openFileFromRoot opens resolvedPath after verifying it is under one of the
-// allowed roots.  Instead of opening the root path directly (which would be
-// subject to a TOCTOU race if an intermediate parent directory is swapped to
-// a symlink), it opens / with O_NOFOLLOW and walks every path component via
-// openat(2) with O_NOFOLLOW.  This guarantees that no component — including
-// the root path's parents — can be a symlink at open time.
-func openFileFromRoot(resolvedPath string, allowedPaths []string) (*os.File, error) {
 	if !isAllowedPath(resolvedPath, allowedPaths) {
 		return nil, errPathNotAllowed
 	}
 
-	// Open / as the trusted starting point.  O_NOFOLLOW on "/" is defensive
+	// Open / as the trusted starting point. O_NOFOLLOW on "/" is defensive
 	// (the root directory cannot be a symlink on Linux).
 	root, err := os.OpenFile("/", os.O_RDONLY|unix.O_NOFOLLOW, 0)
 	if err != nil {

@@ -75,24 +75,24 @@ func TestOpenRelNoFollow_IntermediateNonDirectory(t *testing.T) {
 	}
 }
 
-func TestOpenFileFromRoot_RootOpenFails(t *testing.T) {
+func TestOpenFileResolved_NonexistentRootFails(t *testing.T) {
 	t.Parallel()
 
-	// Use a path that IS contained in the allowed root (so findAllowedRoot
-	// succeeds), but the root path itself does not exist on disk (so
-	// os.OpenFile fails).
-	_, err := openFileFromRoot("/nonexistent-root/subdir/file", []string{"/nonexistent-root"})
+	// Use a path that IS contained in the allowed root (so isAllowedPath
+	// succeeds), but the root directory itself does not exist on disk (so
+	// walking from "/" via openRelNoFollow fails).
+	_, err := openFileResolved("/nonexistent-root/subdir/file", []string{"/nonexistent-root"})
 	if err == nil {
 		t.Fatal("expected error when root directory does not exist")
 	}
 }
 
-func TestOpenFileFromRoot_PathNotUnderAllowedRoot(t *testing.T) {
+func TestOpenFileResolved_PathNotUnderAllowedRoot(t *testing.T) {
 	t.Parallel()
 
-	// When findAllowedRoot fails (path not under any allowed root),
-	// openFileFromRoot returns errPathNotAllowed.
-	_, err := openFileFromRoot("/some/other/path/file.txt", []string{"/tmp/allowed"})
+	// When isAllowedPath fails (path not under any allowed root),
+	// openFileResolved returns errPathNotAllowed.
+	_, err := openFileResolved("/some/other/path/file.txt", []string{"/tmp/allowed"})
 	if !errors.Is(err, errPathNotAllowed) {
 		t.Errorf("expected errPathNotAllowed, got: %v", err)
 	}

@@ -220,10 +220,11 @@ Key points:
 - Builtin prefix matching is handled directly by
   `matchBuiltinPrefix(cleaned string) (string, bool)`, and allowlist matching
   by `isAllowedPath(resolvedPath string, allowedPaths []string) bool`.
-- Component matching is consolidated into a single helper:
-  `hasComponentBlockedIn(path string, components []string) (string, bool)`.
-  The pre-resolution `hasComponentBlocked` and the resolved-path component
-  check inside `validateFilePath` both delegate to this function.
+- Component matching checks `builtinBlockedComponents` via
+  `hasBlockedComponent(path string) (string, bool)` directly on resolved native
+  paths (preserving OS-native path semantics after `EvalSymlinks`), while
+  `hasComponentBlocked(path string) (string, bool)` normalizes raw input
+  separators first (`\` → `/`) and delegates to `hasBlockedComponent`.
 - All stages are pure functions operating on strings/paths —
   no external dependencies.
 - The `Config` struct gains: `DisableBuiltinBlocklist bool` field.

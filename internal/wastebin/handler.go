@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -74,7 +73,16 @@ func (c *WastebinClient) resolveContent(args *CreatePasteArgs) (content, ext str
 		return c.readFileContent(*args.FilePath, args.TranslateSandboxPath, args.Extension)
 	}
 
-	return resolveContentMode(args)
+	if args.Extension != nil {
+		ext, err = normalizeExtension(*args.Extension)
+		if err != nil {
+			return "", "", err
+		}
+
+		return *args.Content, ext, nil
+	}
+
+	return *args.Content, "", nil
 }
 
 // buildRequest assembles the HTTP request body for the Wastebin API.
@@ -119,8 +127,6 @@ func (c *WastebinClient) buildRequest(args *CreatePasteArgs, content, ext string
 
 // sendRequest performs the HTTP POST to the Wastebin server and processes the
 // response, including error translation and response validation.
-//
-//nolint:funlen // Sequential request/response pipeline; inlining keeps error contexts local
 func (c *WastebinClient) sendRequest(ctx context.Context, bodyBytes []byte) (*wastebinResponse, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.postURL, bytes.NewReader(bodyBytes))
 	if err != nil {
@@ -133,15 +139,6 @@ func (c *WastebinClient) sendRequest(ctx context.Context, bodyBytes []byte) (*wa
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		if isDNSError(err) {
-			return nil, fmt.Errorf("cannot resolve the server hostname; "+
-				"verify WASTEBIN_SERVER_URL points to a resolvable host: %w", err)
-		}
-
-		if isConnectionError(err) {
-			return nil, fmt.Errorf("cannot connect to Wastebin server; verify the server is running: %w", err)
-		}
-
 		return nil, translateRequestError(err)
 	}
 	defer closeResponseBody(resp)
@@ -193,9 +190,6 @@ func (c *WastebinClient) sendRequest(ctx context.Context, bodyBytes []byte) (*wa
 		return nil, err
 	}
 
-	// Best-effort bounded drain for connection reuse.
-	_, _ = io.CopyN(io.Discard, resp.Body, drainLimit) //nolint:errcheck // Bound prevents OOM
-
 	return &wastebinResp, nil
 }
 
@@ -214,37 +208,14 @@ func wrapFilePathCannotBeUsed(underlying error) error {
 // readFileContent reads file content from the given path, handling sandbox
 // translation, path validation, text detection, and extension detection.
 //
-//nolint:cyclop,funlen,gocognit,gocyclo,nonamedreturns // Security pipeline; named returns disambiguate strings
+//nolint:nonamedreturns // content and ext are both string — named disambiguates
 func (c *WastebinClient) readFileContent(
 	filePath string, translateSandboxPathArg *bool, extArg *string,
 ) (content, ext string, err error) {
-	resolvedPath := filePath
-
 	// 1. Sandbox path translation (if applicable).
-	if translateSandboxPathArg != nil && *translateSandboxPathArg && len(c.config.SandboxMounts) == 0 {
-		return "", "", errSandboxTranslationNoMounts
-	}
-
-	if shouldTranslateSandboxPath(c.config, translateSandboxPathArg) {
-		if hasPathTraversal(resolvedPath) {
-			return "", "", errPathTraversal
-		}
-
-		if reason, blocked := hasComponentBlocked(resolvedPath); blocked && !c.config.DisableBuiltinBlocklist {
-			return "", "", newBlockedComponentError(reason)
-		}
-
-		translated, ok := translateSandboxPath(c.config.SandboxMounts, resolvedPath)
-		if !ok {
-			return "", "", newSandboxNoMatchError(filePath)
-		}
-
-		if !isUnderMountHost(translated, c.config.SandboxMounts) {
-			return "", "", errPathTraversal
-		}
-
-		slog.Debug("translated sandbox path", "from", resolvedPath, "to", translated)
-		resolvedPath = translated
+	resolvedPath, err := c.resolveSandboxPath(filePath, translateSandboxPathArg)
+	if err != nil {
+		return "", "", err
 	}
 
 	// 2. Validate path through the six-stage pipeline.
@@ -303,6 +274,39 @@ func (c *WastebinClient) readFileContent(
 	return content, ext, nil
 }
 
+// resolveSandboxPath validates and translates a sandbox file path into its
+// corresponding host path when sandbox translation is active.
+func (c *WastebinClient) resolveSandboxPath(filePath string, requested *bool) (string, error) {
+	if requested != nil && *requested && len(c.config.SandboxMounts) == 0 {
+		return "", errSandboxTranslationNoMounts
+	}
+
+	if !shouldTranslateSandboxPath(c.config, requested) {
+		return filePath, nil
+	}
+
+	if hasPathTraversal(filePath) {
+		return "", errPathTraversal
+	}
+
+	if reason, blocked := hasComponentBlocked(filePath); blocked && !c.config.DisableBuiltinBlocklist {
+		return "", newBlockedComponentError(reason)
+	}
+
+	translated, ok := translateSandboxPath(c.config.SandboxMounts, filePath)
+	if !ok {
+		return "", newSandboxNoMatchError(filePath)
+	}
+
+	if !isUnderMountHost(translated, c.config.SandboxMounts) {
+		return "", errPathTraversal
+	}
+
+	slog.Debug("translated sandbox path", "from", filePath, "to", translated)
+
+	return translated, nil
+}
+
 // shouldTranslateSandboxPath determines whether sandbox path translation should
 // be applied.
 func shouldTranslateSandboxPath(cfg *Config, requested *bool) bool {
@@ -313,42 +317,6 @@ func shouldTranslateSandboxPath(cfg *Config, requested *bool) bool {
 	return cfg.SandboxTransparent || (requested != nil && *requested)
 }
 
-// newHTTPClient creates an HTTP client with secure defaults.
-func newHTTPClient() *http.Client {
-	return &http.Client{
-		Timeout: clientTimeout,
-		Transport: &http.Transport{
-			DialContext: (&net.Dialer{
-				Timeout:   dialTimeout,
-				KeepAlive: keepAlive,
-			}).DialContext,
-			TLSHandshakeTimeout:   tlsHandshakeTimeout,
-			ResponseHeaderTimeout: responseHeaderTimeout,
-			IdleConnTimeout:       idleConnTimeout,
-			MaxIdleConns:          maxIdleConns,
-			MaxIdleConnsPerHost:   maxIdleConnsPerHost,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= maxRedirects {
-				return errTooManyRedirects
-			}
-
-			if len(via) > 0 {
-				prev := via[len(via)-1]
-				if !strings.EqualFold(req.URL.Host, prev.URL.Host) {
-					return errRedirectDifferentHost
-				}
-
-				if prev.URL.Scheme == schemeHTTPS && req.URL.Scheme == schemeHTTP {
-					return errRedirectSchemeDowngrade
-				}
-			}
-
-			return nil
-		},
-	}
-}
-
 // translateRequestError converts transport-layer failures into
 // "<problem>; <next-step guidance>" messages with dynamic values appended as
 // ": <value>" suffixes. net/http wraps CheckRedirect failures in a *url.Error
@@ -356,6 +324,15 @@ func newHTTPClient() *http.Client {
 // details before the problem-and-guidance text; the URL is appended as a
 // ": <value>" suffix instead.
 func translateRequestError(err error) error {
+	if isDNSError(err) {
+		return fmt.Errorf("cannot resolve the server hostname; "+
+			"verify WASTEBIN_SERVER_URL points to a resolvable host: %w", err)
+	}
+
+	if isConnectionError(err) {
+		return fmt.Errorf("cannot connect to Wastebin server; verify the server is running: %w", err)
+	}
+
 	urlErr, ok := errors.AsType[*url.Error](err)
 	if ok && isRedirectError(urlErr.Err) {
 		return fmt.Errorf("%w: %s", urlErr.Err, urlErr.URL)
