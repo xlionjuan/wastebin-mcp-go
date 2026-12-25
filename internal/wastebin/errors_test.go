@@ -108,95 +108,16 @@ func TestTypedErrors_ExactOutput(t *testing.T) {
 	}
 }
 
-// TestTypedErrors_IsLegacySentinels verifies that every typed error still
-// matches its legacy sentinel through errors.Is, so callers that check
-// errors.Is(err, errContentTooLarge) keep working through the chain.
-func TestTypedErrors_IsLegacySentinels(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		err      error
-		sentinel error
-	}{
-		{
-			name:     "ContentTooLargeError",
-			err:      newContentTooLargeError(10, 5),
-			sentinel: errContentTooLarge,
-		},
-		{
-			name:     "InvalidExtensionError",
-			err:      newInvalidExtensionError("a/b"),
-			sentinel: errInvalidExtension,
-		},
-		{
-			name:     "PathNotFoundError",
-			err:      newPathNotFoundError(syscall.ENOENT),
-			sentinel: errPathNotFound,
-		},
-		{
-			name:     "PathPermissionError",
-			err:      newPathPermissionError(syscall.EACCES),
-			sentinel: errPathPermissionDenied,
-		},
-		{
-			name:     "SandboxNoMatchError",
-			err:      newSandboxNoMatchError("/x"),
-			sentinel: errSandboxTranslationNoMatch,
-		},
-		{
-			name:     "BlockedComponentError",
-			err:      newBlockedComponentError(".ssh"),
-			sentinel: errBuiltinBlockedComponent,
-		},
-		{
-			name:     "BlockedPrefixError",
-			err:      newBlockedPrefixError("/etc"),
-			sentinel: errBuiltinBlockedPrefix,
-		},
-		{
-			name:     "HTTPError forbidden",
-			err:      newHTTPError(http.StatusForbidden, ""),
-			sentinel: errServerRejected,
-		},
-		{
-			name:     "HTTPError request entity too large",
-			err:      newHTTPError(http.StatusRequestEntityTooLarge, ""),
-			sentinel: errContentTooLargeServer,
-		},
-		{
-			name:     "HTTPError unprocessable entity",
-			err:      newHTTPError(http.StatusUnprocessableEntity, ""),
-			sentinel: errServerValidation,
-		},
-		{
-			name:     "HTTPError unknown status",
-			err:      newHTTPError(http.StatusInternalServerError, ""),
-			sentinel: errUnknownHTTP,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			if !errors.Is(tt.err, tt.sentinel) {
-				t.Errorf("errors.Is(%v, %v) = false, want true", tt.err, tt.sentinel)
-			}
-		})
-	}
-}
-
-// TestTypedErrors_As verifies that errors.As can extract a typed error from a
-// wrapped chain and expose its documented fields.
+// TestTypedErrors_As verifies that errors.AsType can extract a typed error
+// from a wrapped chain and expose its documented fields.
 func TestTypedErrors_As(t *testing.T) {
 	t.Parallel()
 
 	wrapped := fmt.Errorf("context: %w", newContentTooLargeError(10, 5))
 
-	var target *ContentTooLargeError
-	if !errors.As(wrapped, &target) {
-		t.Fatal("expected errors.As to match *ContentTooLargeError through the chain")
+	target, ok := errors.AsType[*ContentTooLargeError](wrapped)
+	if !ok {
+		t.Fatal("expected errors.AsType to match *ContentTooLargeError through the chain")
 	}
 
 	if target.Size != 10 || target.Limit != 5 {
@@ -204,13 +125,10 @@ func TestTypedErrors_As(t *testing.T) {
 	}
 }
 
-// TestTypedErrors_UnwrapChain wraps each typed error in a fmt.Errorf chain and
-// asserts errors.Is still matches through the chain. It also calls Unwrap()
-// directly on each typed error: errors.Is alone is short-circuited by the
-// typed errors' Is() methods before Unwrap() runs, so a direct call is
-// required to exercise the unwrap path. For path errors it additionally
-// asserts the underlying OS error class is reachable through the join.
-func TestTypedErrors_UnwrapChain(t *testing.T) {
+// TestTypedErrors_SentinelAndUnwrap verifies that every typed error matches its
+// legacy sentinel both directly and through a fmt.Errorf chain, and exposes the
+// sentinel (plus any underlying OS error class) through Unwrap().
+func TestTypedErrors_SentinelAndUnwrap(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -281,6 +199,10 @@ func TestTypedErrors_UnwrapChain(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+
+			if !errors.Is(tt.err, tt.sentinel) {
+				t.Errorf("errors.Is(%v, %v) = false, want true", tt.err, tt.sentinel)
+			}
 
 			wrapped := fmt.Errorf("ctx: %w", tt.err)
 

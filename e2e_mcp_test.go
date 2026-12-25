@@ -13,15 +13,12 @@ import (
 )
 
 func TestBasicPaste(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	// Verify tool listing works and contains create_paste
 	tool := findCreatePasteTool(ctx, t, session, stderr)
@@ -107,15 +104,12 @@ func fatalOrWarn(t *testing.T, format string, args ...any) {
 }
 
 func TestPasteWithExtension(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	response := requirePasteResponse(ctx, t, session, map[string]any{
 		"content":   "package main\n\nfunc main() {\n\tprintln(\"hello\")\n}",
@@ -137,15 +131,12 @@ func TestPasteWithExtension(t *testing.T) {
 }
 
 func TestPasteMarkdownExtension(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	response := requirePasteResponse(ctx, t, session, map[string]any{
 		"content":   "# Hello\n\nThis is a markdown paste.",
@@ -165,54 +156,49 @@ func TestPasteMarkdownExtension(t *testing.T) {
 	}
 
 	// Verify the rendered markdown URL returns actual HTML content via HTTP
-	if !t.Failed() {
-		renderedURL := response.Hostname + response.MarkdownRendered
-		t.Logf("verifying rendered markdown content at: %s", renderedURL)
+	renderedURL := response.Hostname + response.MarkdownRendered
+	t.Logf("verifying rendered markdown content at: %s", renderedURL)
 
-		httpCtx, httpCancel := context.WithTimeout(ctx, 10*time.Second)
-		defer httpCancel()
+	httpCtx, httpCancel := context.WithTimeout(ctx, 10*time.Second)
+	defer httpCancel()
 
-		req, err := http.NewRequestWithContext(httpCtx, http.MethodGet, renderedURL, nil)
-		if err != nil {
-			t.Fatalf("create rendered markdown request: %v\nstderr:\n%s", err, stderr.String())
-		}
-
-		httpResp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatalf("GET rendered markdown URL failed: %v\nstderr:\n%s", err, stderr.String())
-		}
-		defer httpResp.Body.Close()
-
-		if httpResp.StatusCode != http.StatusOK {
-			t.Fatalf("rendered markdown URL status = %d, want %d\nstderr:\n%s",
-				httpResp.StatusCode, http.StatusOK, stderr.String())
-		}
-
-		body, err := io.ReadAll(httpResp.Body)
-		if err != nil {
-			t.Fatalf("read rendered markdown body: %v\nstderr:\n%s", err, stderr.String())
-		}
-
-		if !strings.Contains(string(body), "<h1>Hello</h1>") && !strings.Contains(string(body), "<h1>Hello") {
-			t.Fatalf("rendered markdown does not contain expected heading \"Hello\"\nrendered content:\n%s", string(body))
-		}
-
-		t.Logf("rendered markdown content verified (status %d, %d bytes)", httpResp.StatusCode, len(body))
+	req, err := http.NewRequestWithContext(httpCtx, http.MethodGet, renderedURL, nil)
+	if err != nil {
+		t.Fatalf("create rendered markdown request: %v\nstderr:\n%s", err, stderr.String())
 	}
+
+	httpResp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("GET rendered markdown URL failed: %v\nstderr:\n%s", err, stderr.String())
+	}
+	defer httpResp.Body.Close()
+
+	if httpResp.StatusCode != http.StatusOK {
+		t.Fatalf("rendered markdown URL status = %d, want %d\nstderr:\n%s",
+			httpResp.StatusCode, http.StatusOK, stderr.String())
+	}
+
+	body, err := io.ReadAll(httpResp.Body)
+	if err != nil {
+		t.Fatalf("read rendered markdown body: %v\nstderr:\n%s", err, stderr.String())
+	}
+
+	if !strings.Contains(string(body), "<h1>Hello") {
+		t.Fatalf("rendered markdown does not contain expected heading \"Hello\"\nrendered content:\n%s", string(body))
+	}
+
+	t.Logf("rendered markdown content verified (status %d, %d bytes)", httpResp.StatusCode, len(body))
 
 	t.Log("paste with markdown extension verified")
 }
 
 func TestPasteWithTitle(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	response := requirePasteResponse(ctx, t, session, map[string]any{
 		"content": "Content with a title",
@@ -228,15 +214,12 @@ func TestPasteWithTitle(t *testing.T) {
 }
 
 func TestPasteBurnAfterReading(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	// Burn-after-reading paste should be created successfully
 	response := requirePasteResponse(ctx, t, session, map[string]any{
@@ -252,15 +235,12 @@ func TestPasteBurnAfterReading(t *testing.T) {
 }
 
 func TestPastePasswordProtected(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	response := requirePasteResponse(ctx, t, session, map[string]any{
 		"content":  "Secret content",
@@ -287,15 +267,12 @@ func TestPastePasswordProtected(t *testing.T) {
 }
 
 func TestPasteNoExtension(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	response := requirePasteResponse(ctx, t, session, map[string]any{
 		"content": "Content without extension",
@@ -322,15 +299,12 @@ func TestPasteBothContentAndFilePath_FileModeDisabled(t *testing.T) {
 	// is a future gap (see TestBuildPasteSchemaFileModeEnabled in mcp_test.go
 	// for the unit-level schema test).
 
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	// Both content and file_path — file_path is not in the schema (file mode
 	// disabled), so the schema rejects it as an unexpected property.
@@ -358,15 +332,12 @@ func TestPasteBothContentAndFilePath_FileModeDisabled(t *testing.T) {
 }
 
 func TestPasteEmptyContent(t *testing.T) {
-	wastebinURL := os.Getenv("WASTEBIN_SERVER_URL")
-	if wastebinURL == "" {
-		t.Skip("WASTEBIN_SERVER_URL not set")
-	}
+	wastebinURL := requireWastebinURL(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 
-	session, stderr, _ := startMCPSession(ctx, t, wastebinURL)
+	session, stderr := startMCPSession(ctx, t, wastebinURL)
 
 	// Empty content string — should return error
 	result := createPaste(ctx, t, session, map[string]any{

@@ -2,15 +2,13 @@ package wastebin //nolint:testpackage // white-box tests need access to unexport
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
 
-func TestSchemaBuilder_ContentRequired(t *testing.T) {
-	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.FileReadEnabled = false
+func parseToolSchema(t *testing.T, cfg *Config) (map[string]any, map[string]any) {
+	t.Helper()
 
 	schema, err := BuildToolSchema(cfg)
 	if err != nil {
@@ -24,28 +22,45 @@ func TestSchemaBuilder_ContentRequired(t *testing.T) {
 		t.Fatalf("failed to unmarshal schema: %v", err)
 	}
 
+	props, ok := parsed["properties"].(map[string]any)
+	if !ok {
+		t.Fatal("expected 'properties' to be an object")
+	}
+
+	return parsed, props
+}
+
+func propDescription(t *testing.T, props map[string]any, name string) string {
+	t.Helper()
+
+	prop, ok := props[name].(map[string]any)
+	if !ok {
+		t.Fatalf("expected %q property to be a map, got %T", name, props[name])
+	}
+
+	desc, ok := prop["description"].(string)
+	if !ok {
+		t.Fatalf("expected %q description to be a string, got %T", name, prop["description"])
+	}
+
+	return desc
+}
+
+func TestSchemaBuilder_ContentRequired(t *testing.T) {
+	t.Parallel()
+
+	cfg := DefaultConfig()
+	cfg.FileReadEnabled = false
+
+	parsed, props := parseToolSchema(t, cfg)
+
 	required, ok := parsed["required"].([]any)
 	if !ok {
 		t.Fatal("expected 'required' to be an array")
 	}
 
-	found := false
-
-	for _, r := range required {
-		if r == "content" {
-			found = true
-
-			break
-		}
-	}
-
-	if !found {
+	if !slices.Contains(required, any("content")) {
 		t.Error("expected 'content' to be required when FileReadEnabled=false")
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
 	}
 
 	if _, exists := props["file_path"]; exists {
@@ -63,25 +78,10 @@ func TestSchemaBuilder_FileModeEnabled(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = true
 
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
+	parsed, props := parseToolSchema(t, cfg)
 
 	if _, ok := parsed["required"]; ok {
 		t.Error("expected no 'required' when FileReadEnabled=true (content is optional)")
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
 	}
 
 	if _, exists := props["file_path"]; !exists {
@@ -103,22 +103,7 @@ func TestSchemaBuilder_SandboxMounts(t *testing.T) {
 	}
 	cfg.SandboxTransparent = false
 
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
+	_, props := parseToolSchema(t, cfg)
 
 	if _, exists := props["translate_sandbox_path"]; !exists {
 		t.Error("expected 'translate_sandbox_path' when mounts configured and not transparent")
@@ -135,22 +120,7 @@ func TestSchemaBuilder_SandboxTransparent(t *testing.T) {
 	}
 	cfg.SandboxTransparent = true
 
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
+	_, props := parseToolSchema(t, cfg)
 
 	if _, exists := props["translate_sandbox_path"]; exists {
 		t.Error("expected no 'translate_sandbox_path' when SandboxTransparent=true")
@@ -160,154 +130,17 @@ func TestSchemaBuilder_SandboxTransparent(t *testing.T) {
 func TestSchemaBuilder_AdditionalProperties(t *testing.T) {
 	t.Parallel()
 
-	cfg := DefaultConfig()
-
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
+	parsed, _ := parseToolSchema(t, DefaultConfig())
 
 	if addProps, ok := parsed["additionalProperties"]; !ok || addProps != false {
 		t.Error("expected additionalProperties to be false")
 	}
 }
 
-func TestSchemaBuilder_FilePathDescription_AllowedPathsConfigured(t *testing.T) {
-	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.FileReadEnabled = true
-	cfg.AllowedPaths = []string{"/home/allowed"}
-
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	filePath, exists := props["file_path"]
-	if !exists {
-		t.Fatal("expected 'file_path' property")
-	}
-
-	filePathMap, ok := filePath.(map[string]any)
-	if !ok {
-		t.Fatalf("expected file_path to be a map, got %T", filePath)
-	}
-
-	desc, ok := filePathMap["description"].(string)
-	if !ok {
-		t.Fatalf("expected file_path description to be a string, got %T", filePathMap["description"])
-	}
-
-	if !strings.Contains(desc, "ALLOWED_PATHS") {
-		t.Error("expected file_path description to mention ALLOWED_PATHS when configured")
-	}
-
-	if !strings.Contains(desc, "Sensitive components remain blocked") {
-		t.Error("expected file_path description to mention sensitive components remain blocked")
-	}
-
-	if strings.Contains(desc, "Blocked system paths") {
-		t.Error("file_path description should not mention blocked system paths when ALLOWED_PATHS configured")
-	}
-}
-
-func TestSchemaBuilder_FilePathDescription_NoAllowedPaths(t *testing.T) {
-	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.FileReadEnabled = true
-	cfg.AllowedPaths = nil
-
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	filePath, exists := props["file_path"]
-	if !exists {
-		t.Fatal("expected 'file_path' property")
-	}
-
-	filePathMap, ok := filePath.(map[string]any)
-	if !ok {
-		t.Fatalf("expected file_path to be a map, got %T", filePath)
-	}
-
-	desc, ok := filePathMap["description"].(string)
-	if !ok {
-		t.Fatalf("expected file_path description to be a string, got %T", filePathMap["description"])
-	}
-
-	if !strings.Contains(desc, "built-in blocklist") {
-		t.Error("expected file_path description to mention built-in blocklist when no ALLOWED_PATHS")
-	}
-
-	if !strings.Contains(desc, "system paths (/etc, /proc, /sys, /dev)") {
-		t.Error("expected file_path description to mention blocked system paths")
-	}
-
-	if !strings.Contains(desc, "sensitive components") {
-		t.Error("expected file_path description to mention sensitive components")
-	}
-
-	if strings.Contains(desc, "BLOCKED_PATHS") {
-		t.Error("file_path description should not mention BLOCKED_PATHS (no user-defined blocked paths in default config)")
-	}
-}
-
 func TestSchemaBuilder_BasicFields(t *testing.T) {
 	t.Parallel()
 
-	cfg := DefaultConfig()
-
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
+	_, props := parseToolSchema(t, DefaultConfig())
 
 	expectedFields := []string{
 		"content",
@@ -325,14 +158,9 @@ func TestSchemaBuilder_BasicFields(t *testing.T) {
 	}
 
 	// Password must have minLength: 1.
-	passwordProp, ok := props["password"]
+	passwordMap, ok := props["password"].(map[string]any)
 	if !ok {
-		t.Fatal("expected 'password' property to exist")
-	}
-
-	passwordMap, ok := passwordProp.(map[string]any)
-	if !ok {
-		t.Fatalf("expected password to be a map, got %T", passwordProp)
+		t.Fatalf("expected password to be a map, got %T", props["password"])
 	}
 
 	minLength, ok := passwordMap["minLength"]
@@ -344,10 +172,7 @@ func TestSchemaBuilder_BasicFields(t *testing.T) {
 		t.Errorf("expected password minLength=1, got %v", minLength)
 	}
 
-	passwordDesc, ok := passwordMap["description"].(string)
-	if !ok {
-		t.Fatalf("expected password description to be a string, got %T", passwordMap["description"])
-	}
+	passwordDesc := propDescription(t, props, "password")
 
 	if !strings.Contains(passwordDesc, "Wastebin-Password header") {
 		t.Error("password description should mention Wastebin-Password header")
@@ -396,19 +221,7 @@ func TestSchemaBuilder_BuildToolDescription(t *testing.T) {
 func TestSchemaBuilder_SchemaTypeObject(t *testing.T) {
 	t.Parallel()
 
-	cfg := DefaultConfig()
-
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
+	parsed, _ := parseToolSchema(t, DefaultConfig())
 
 	if typ, ok := parsed["type"]; !ok || typ != "object" {
 		t.Errorf("expected type 'object', got %v", typ)
@@ -421,64 +234,11 @@ func TestSchemaBuilder_ExpiresDescriptionIncludesDefault(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.DefaultExpires = 3600 // 1 hour
 
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	expires, ok := props["expires"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'expires' property")
-	}
-
-	desc, ok := expires["description"].(string)
-	if !ok {
-		t.Fatal("expected expires description to be a string")
-	}
+	_, props := parseToolSchema(t, cfg)
+	desc := propDescription(t, props, "expires")
 
 	if !strings.Contains(desc, "1 hour") {
 		t.Errorf("expected expires description to mention '1 hour', got: %s", desc)
-	}
-}
-
-func TestSchemaBuilder_NoSandboxMounts_NoTranslateParam(t *testing.T) {
-	t.Parallel()
-
-	cfg := DefaultConfig()
-	cfg.FileReadEnabled = true
-	cfg.SandboxMounts = nil
-
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	if _, exists := props["translate_sandbox_path"]; exists {
-		t.Error("expected no 'translate_sandbox_path' when no sandbox mounts")
 	}
 }
 
@@ -488,32 +248,8 @@ func TestSchemaBuilder_ContentDescriptionWithFileMode(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = true
 
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	content, ok := props["content"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'content' property")
-	}
-
-	desc, ok := content["description"].(string)
-	if !ok {
-		t.Fatal("expected content description to be a string")
-	}
+	_, props := parseToolSchema(t, cfg)
+	desc := propDescription(t, props, "content")
 
 	if !strings.Contains(desc, "file_path") {
 		t.Error("expected content description to mention file_path when file mode is enabled")
@@ -526,32 +262,8 @@ func TestSchemaBuilder_ContentDescriptionWithoutFileMode(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.FileReadEnabled = false
 
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	content, ok := props["content"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'content' property")
-	}
-
-	desc, ok := content["description"].(string)
-	if !ok {
-		t.Fatal("expected content description to be a string")
-	}
+	_, props := parseToolSchema(t, cfg)
+	desc := propDescription(t, props, "content")
 
 	if strings.Contains(desc, "file_path") {
 		t.Error("expected content description to NOT mention file_path when file read is disabled")
@@ -568,32 +280,8 @@ func TestSchemaBuilder_FilePathDescription_SandboxTranslationMentioned(t *testin
 	}
 	cfg.SandboxTransparent = false
 
-	schema, err := BuildToolSchema(cfg)
-	if err != nil {
-		t.Fatalf("BuildToolSchema failed: %v", err)
-	}
-
-	var parsed map[string]any
-
-	err = json.Unmarshal(schema, &parsed)
-	if err != nil {
-		t.Fatalf("failed to unmarshal schema: %v", err)
-	}
-
-	props, ok := parsed["properties"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'properties' to be an object")
-	}
-
-	filePath, ok := props["file_path"].(map[string]any)
-	if !ok {
-		t.Fatal("expected 'file_path' property")
-	}
-
-	desc, ok := filePath["description"].(string)
-	if !ok {
-		t.Fatal("expected file_path description to be a string")
-	}
+	_, props := parseToolSchema(t, cfg)
+	desc := propDescription(t, props, "file_path")
 
 	if !strings.Contains(desc, "Sandbox path translation") {
 		t.Error("expected file_path description to mention sandbox path translation when mounts configured")
@@ -647,32 +335,8 @@ func TestSchemaBuilder_ExtensionDescription(t *testing.T) {
 			cfg := DefaultConfig()
 			cfg.FileReadEnabled = tt.fileReadOn
 
-			schema, err := BuildToolSchema(cfg)
-			if err != nil {
-				t.Fatalf("BuildToolSchema failed: %v", err)
-			}
-
-			var parsed map[string]any
-
-			err = json.Unmarshal(schema, &parsed)
-			if err != nil {
-				t.Fatalf("failed to unmarshal schema: %v", err)
-			}
-
-			props, ok := parsed["properties"].(map[string]any)
-			if !ok {
-				t.Fatal("expected 'properties' to be an object")
-			}
-
-			ext, ok := props["extension"].(map[string]any)
-			if !ok {
-				t.Fatal("expected 'extension' property")
-			}
-
-			desc, ok := ext["description"].(string)
-			if !ok {
-				t.Fatal("expected extension description to be a string")
-			}
+			_, props := parseToolSchema(t, cfg)
+			desc := propDescription(t, props, "extension")
 
 			if tt.wantFilePath && !strings.Contains(desc, "file_path") {
 				t.Error("expected extension description to mention file_path when file read enabled")
@@ -771,49 +435,32 @@ func TestSchemaBuilder_FilePathSecurityDescription(t *testing.T) {
 			cfg := DefaultConfig()
 			cfg.FileReadEnabled = true
 			cfg.AllowedPaths = tt.allowedPaths
-
 			cfg.DisableBuiltinBlocklist = tt.disableBuiltin
 			cfg.BlockedPaths = tt.blockedPaths
 
-			schema, err := BuildToolSchema(cfg)
-			if err != nil {
-				t.Fatalf("BuildToolSchema failed: %v", err)
-			}
-
-			var parsed map[string]any
-
-			err = json.Unmarshal(schema, &parsed)
-			if err != nil {
-				t.Fatalf("failed to unmarshal schema: %v", err)
-			}
-
-			props, ok := parsed["properties"].(map[string]any)
-			if !ok {
-				t.Fatal("expected 'properties' to be an object")
-			}
-
-			filePath, exists := props["file_path"]
-			if !exists {
-				t.Fatal("expected 'file_path' property")
-			}
-
-			filePathMap, ok := filePath.(map[string]any)
-			if !ok {
-				t.Fatalf("expected file_path to be a map, got %T", filePath)
-			}
-
-			desc, ok := filePathMap["description"].(string)
-			if !ok {
-				t.Fatalf("expected file_path description to be a string, got %T", filePathMap["description"])
-			}
+			_, props := parseToolSchema(t, cfg)
+			desc := propDescription(t, props, "file_path")
 
 			if tt.wantAllowlist && !strings.Contains(desc, "ALLOWED_PATHS") {
 				t.Error("expected description to mention ALLOWED_PATHS")
 			}
 
-			if tt.wantBuiltin && !strings.Contains(desc, "built-in blocklist") &&
-				!strings.Contains(desc, "Sensitive components remain blocked") {
-				t.Error("expected description to mention built-in blocklist or sensitive components")
+			if tt.wantBuiltin && tt.wantAllowlist && !strings.Contains(desc, "Sensitive components remain blocked") {
+				t.Error("expected description to mention sensitive components remain blocked")
+			}
+
+			if tt.wantBuiltin && !tt.wantAllowlist {
+				if !strings.Contains(desc, "built-in blocklist") {
+					t.Error("expected description to mention built-in blocklist")
+				}
+
+				if !strings.Contains(desc, "system paths (/etc, /proc, /sys, /dev)") {
+					t.Error("expected description to mention blocked system paths")
+				}
+
+				if !strings.Contains(desc, "sensitive components") {
+					t.Error("expected description to mention sensitive components")
+				}
 			}
 
 			if !tt.wantBuiltin && (strings.Contains(desc, "built-in blocklist") ||

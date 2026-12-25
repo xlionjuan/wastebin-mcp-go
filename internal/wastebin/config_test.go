@@ -172,90 +172,126 @@ func TestConfigFromEnv_AllSet(t *testing.T) {
 	}
 }
 
-func TestConfigFromEnv_MissingServerURL(t *testing.T) {
-	// Ensure no env var is set.
-	t.Setenv("WASTEBIN_SERVER_URL", "")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for missing ServerURL")
+func TestConfigFromEnv_Errors(t *testing.T) {
+	tests := []struct {
+		name          string
+		env           map[string]string
+		setup         func(t *testing.T)
+		wantErr       error
+		wantSubstring string
+	}{
+		{
+			name:    "missing server URL",
+			env:     map[string]string{"WASTEBIN_SERVER_URL": ""},
+			wantErr: errServerURLRequired,
+		},
+		{
+			name: "invalid default expires",
+			env:  map[string]string{"WASTEBIN_MCP_DEFAULT_EXPIRES": "not-a-number"},
+		},
+		{
+			name: "negative default expires",
+			env:  map[string]string{"WASTEBIN_MCP_DEFAULT_EXPIRES": "-1"},
+		},
+		{
+			name: "invalid file read enabled",
+			env:  map[string]string{"WASTEBIN_MCP_FILE_READ_ENABLED": "maybe"},
+		},
+		{
+			name: "invalid max content size",
+			env:  map[string]string{"WASTEBIN_MCP_MAX_CONTENT_SIZE": "large"},
+		},
+		{
+			name: "zero max content size",
+			env:  map[string]string{"WASTEBIN_MCP_MAX_CONTENT_SIZE": "0"},
+		},
+		{
+			// Proves MaxInt64 is rejected at configuration time instead of
+			// overflowing int conversion and the derived MCP first-message
+			// transport bound.
+			name:    "MaxInt64 max content size",
+			env:     map[string]string{"WASTEBIN_MCP_MAX_CONTENT_SIZE": strconv.FormatInt(math.MaxInt64, 10)},
+			wantErr: errMaxContentSizeTooLarge,
+		},
+		{
+			name:    "max content size over limit",
+			env:     map[string]string{"WASTEBIN_MCP_MAX_CONTENT_SIZE": strconv.FormatInt(MaxContentSizeLimit+1, 10)},
+			wantErr: errMaxContentSizeTooLarge,
+		},
+		{
+			name:          "relative allowed path",
+			env:           map[string]string{"WASTEBIN_MCP_ALLOWED_PATHS": "workspace"},
+			wantErr:       errConfiguredPathNotAbsolute,
+			wantSubstring: "WASTEBIN_MCP_ALLOWED_PATHS",
+		},
+		{
+			name:          "relative blocked path",
+			env:           map[string]string{"WASTEBIN_MCP_BLOCKED_PATHS": "secret"},
+			wantErr:       errConfiguredPathNotAbsolute,
+			wantSubstring: "WASTEBIN_MCP_BLOCKED_PATHS",
+		},
+		{
+			name: "invalid sandbox transparent",
+			env:  map[string]string{"WASTEBIN_MCP_SANDBOX_TRANSPARENT": "nope"},
+		},
+		{
+			name: "invalid debug",
+			env:  map[string]string{"DEBUG": "maybe"},
+		},
+		{
+			name: "nonexistent sandbox mount host path",
+			setup: func(t *testing.T) {
+				t.Helper()
+				t.Setenv("WASTEBIN_MCP_ALLOWED_PATHS", t.TempDir())
+			},
+			env: map[string]string{
+				"WASTEBIN_MCP_SANDBOX_MOUNTS": "/nonexistent/path/that/does/not/exist/12345:/workspace",
+			},
+			wantSubstring: "failed to resolve sandbox mount host path",
+		},
+		{
+			name: "invalid sandbox mounts",
+			env:  map[string]string{"WASTEBIN_MCP_SANDBOX_MOUNTS": "invalid-format"},
+		},
+		{
+			name:          "invalid disable builtin blocklist",
+			env:           map[string]string{"WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST": "not-bool"},
+			wantSubstring: "WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST",
+		},
+		{
+			name: "nonexistent allowed path",
+			env: map[string]string{
+				"WASTEBIN_MCP_ALLOWED_PATHS": "/nonexistent/path/that/does/not/exist/12345",
+			},
+			wantSubstring: "failed to resolve WASTEBIN_MCP_ALLOWED_PATHS path",
+		},
 	}
 
-	if !errors.Is(err, errServerURLRequired) {
-		t.Errorf("got %v, want %v", err, errServerURLRequired)
-	}
-}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
 
-func TestConfigFromEnv_InvalidDefaultExpires(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_DEFAULT_EXPIRES", "not-a-number")
+			if tt.setup != nil {
+				tt.setup(t)
+			}
 
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for invalid default expires")
-	}
-}
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
 
-func TestConfigFromEnv_NegativeDefaultExpires(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_DEFAULT_EXPIRES", "-1")
+			_, err := ConfigFromEnv()
+			if err == nil {
+				t.Fatalf("expected error for %s, got nil", tt.name)
+			}
 
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for negative default expires")
-	}
-}
+			if tt.wantErr != nil && !errors.Is(err, tt.wantErr) {
+				t.Errorf("got %v, want %v", err, tt.wantErr)
+			}
 
-func TestConfigFromEnv_InvalidFileReadEnabled(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_FILE_READ_ENABLED", "maybe")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for invalid bool")
-	}
-}
-
-func TestConfigFromEnv_InvalidMaxContentSize(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_MAX_CONTENT_SIZE", "large")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for invalid max content size")
-	}
-}
-
-func TestConfigFromEnv_ZeroMaxContentSize(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_MAX_CONTENT_SIZE", "0")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for zero max content size")
-	}
-}
-
-// TestConfigFromEnv_MaxInt64MaxContentSizeRejected proves the MaxInt64 content
-// size is rejected at configuration time instead of overflowing the int
-// conversion and the derived MCP first-message transport bound.
-func TestConfigFromEnv_MaxInt64MaxContentSizeRejected(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_MAX_CONTENT_SIZE", strconv.FormatInt(math.MaxInt64, 10))
-
-	_, err := ConfigFromEnv()
-	if !errors.Is(err, errMaxContentSizeTooLarge) {
-		t.Errorf("expected errMaxContentSizeTooLarge for MaxInt64, got %v", err)
-	}
-}
-
-func TestConfigFromEnv_MaxContentSizeOverLimitRejected(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_MAX_CONTENT_SIZE", strconv.FormatInt(MaxContentSizeLimit+1, 10))
-
-	_, err := ConfigFromEnv()
-	if !errors.Is(err, errMaxContentSizeTooLarge) {
-		t.Errorf("expected errMaxContentSizeTooLarge, got %v", err)
+			if tt.wantSubstring != "" && !strings.Contains(err.Error(), tt.wantSubstring) {
+				t.Errorf("expected error to contain %q, got: %v", tt.wantSubstring, err)
+			}
+		})
 	}
 }
 
@@ -291,42 +327,6 @@ func TestConfigFromEnv_BlockedPathsWhitespace(t *testing.T) {
 	}
 }
 
-func TestConfigFromEnv_AllowedPathsRejectsRelative(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_ALLOWED_PATHS", "workspace")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for relative allowed path")
-	}
-
-	if !errors.Is(err, errConfiguredPathNotAbsolute) {
-		t.Errorf("expected %v, got: %v", errConfiguredPathNotAbsolute, err)
-	}
-
-	if !strings.Contains(err.Error(), "WASTEBIN_MCP_ALLOWED_PATHS") {
-		t.Errorf("expected error to mention WASTEBIN_MCP_ALLOWED_PATHS, got: %v", err)
-	}
-}
-
-func TestConfigFromEnv_BlockedPathsRejectsRelative(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_BLOCKED_PATHS", "secret")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for relative blocked path")
-	}
-
-	if !errors.Is(err, errConfiguredPathNotAbsolute) {
-		t.Errorf("expected %v, got: %v", errConfiguredPathNotAbsolute, err)
-	}
-
-	if !strings.Contains(err.Error(), "WASTEBIN_MCP_BLOCKED_PATHS") {
-		t.Errorf("expected error to mention WASTEBIN_MCP_BLOCKED_PATHS, got: %v", err)
-	}
-}
-
 func TestConfigFromEnv_AllowedPathsSymlink(t *testing.T) {
 	// Use a real directory that exists.
 	tmpDir := t.TempDir()
@@ -337,7 +337,7 @@ func TestConfigFromEnv_AllowedPathsSymlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Create a symlink to /tmp.
+	// Create a symlink to subDir.
 	linkDir := filepath.Join(tmpDir, "link")
 
 	err = os.Symlink(subDir, linkDir)
@@ -508,26 +508,6 @@ func TestConfigFromEnv_SandboxMountsFilterPreservesOrder(t *testing.T) {
 	}
 }
 
-func TestConfigFromEnv_InvalidSandboxTransparent(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_SANDBOX_TRANSPARENT", "nope")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for invalid bool")
-	}
-}
-
-func TestConfigFromEnv_InvalidDebug(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("DEBUG", "maybe")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for invalid debug bool")
-	}
-}
-
 func TestConfigFromEnv_SandboxMountsSelfAuthorize(t *testing.T) {
 	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
 	t.Setenv("WASTEBIN_MCP_SANDBOX_MOUNTS", "/tmp:/workspace")
@@ -550,33 +530,6 @@ func TestConfigFromEnv_SandboxMountsSelfAuthorize(t *testing.T) {
 	}
 }
 
-func TestConfigFromEnv_SandboxMountNonExistentHostPath(t *testing.T) {
-	tmpDir := t.TempDir()
-
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_ALLOWED_PATHS", tmpDir)
-	t.Setenv("WASTEBIN_MCP_SANDBOX_MOUNTS", "/nonexistent/path/that/does/not/exist/12345:/workspace")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for nonexistent sandbox mount host path")
-	}
-
-	if !strings.Contains(err.Error(), "failed to resolve sandbox mount host path") {
-		t.Errorf("expected 'failed to resolve sandbox mount host path', got: %v", err)
-	}
-}
-
-func TestConfigFromEnv_InvalidSandboxMounts(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_SANDBOX_MOUNTS", "invalid-format")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for invalid sandbox mounts")
-	}
-}
-
 func TestConfigFromEnv_FileReadEnabledTrue(t *testing.T) {
 	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
 	t.Setenv("WASTEBIN_MCP_FILE_READ_ENABLED", "true")
@@ -593,20 +546,6 @@ func TestConfigFromEnv_FileReadEnabledTrue(t *testing.T) {
 
 	if !cfg.DisableBuiltinBlocklist {
 		t.Error("expected DisableBuiltinBlocklist to be true")
-	}
-}
-
-func TestConfigFromEnv_InvalidDisableBuiltinBlocklist(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST", "not-bool")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for invalid bool")
-	}
-
-	if !strings.Contains(err.Error(), "WASTEBIN_MCP_DISABLE_BUILTIN_BLOCKLIST") {
-		t.Errorf("expected error about DISABLE_BUILTIN_BLOCKLIST, got: %v", err)
 	}
 }
 
@@ -645,20 +584,6 @@ func TestConfigFromEnv_BlockedPathsEmptyParts(t *testing.T) {
 
 	if !strings.HasSuffix(cfg.BlockedPaths[1].Lexical, "/proc") {
 		t.Errorf("expected second blocked lexical to end with /proc, got %q", cfg.BlockedPaths[1].Lexical)
-	}
-}
-
-func TestConfigFromEnv_AllowedPathsNonExistent(t *testing.T) {
-	t.Setenv("WASTEBIN_SERVER_URL", "https://bin.example.com")
-	t.Setenv("WASTEBIN_MCP_ALLOWED_PATHS", "/nonexistent/path/that/does/not/exist/12345")
-
-	_, err := ConfigFromEnv()
-	if err == nil {
-		t.Fatal("expected error for nonexistent allowed path")
-	}
-
-	if !strings.Contains(err.Error(), "failed to resolve WASTEBIN_MCP_ALLOWED_PATHS path") {
-		t.Errorf("expected 'failed to resolve WASTEBIN_MCP_ALLOWED_PATHS path', got: %v", err)
 	}
 }
 
