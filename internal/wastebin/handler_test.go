@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -500,13 +501,133 @@ func TestReadFileContent_NonRegularNoAllowedPaths(t *testing.T) {
 		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
-	_, _, err = h.readFileContent(tmpDir, nil, nil)
-	if err == nil {
-		t.Fatal("expected error for non-regular path, got nil")
+	t.Run("directory", func(t *testing.T) {
+		t.Parallel()
+
+		_, _, err := h.readFileContent(tmpDir, nil, nil)
+		if err == nil {
+			t.Fatal("expected error for non-regular path, got nil")
+		}
+
+		if !errors.Is(err, errFilePathCannotBeUsed) {
+			t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
+		}
+
+		if count := strings.Count(err.Error(), errFilePathCannotBeUsed.Error()); count != 1 {
+			t.Errorf("expected errFilePathCannotBeUsed message once, found %d in %q", count, err.Error())
+		}
+	})
+
+	t.Run("fifo", func(t *testing.T) {
+		t.Parallel()
+
+		fifoPath := filepath.Join(tmpDir, "test.fifo")
+
+		err := syscall.Mkfifo(fifoPath, 0o600)
+		if err != nil {
+			t.Fatalf("Mkfifo: %v", err)
+		}
+
+		_, _, err = h.readFileContent(fifoPath, nil, nil)
+		if err == nil {
+			t.Fatal("expected error for FIFO path, got nil")
+		}
+
+		if !errors.Is(err, errFilePathCannotBeUsed) {
+			t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
+		}
+
+		if count := strings.Count(err.Error(), errFilePathCannotBeUsed.Error()); count != 1 {
+			t.Errorf("expected errFilePathCannotBeUsed message once, found %d in %q", count, err.Error())
+		}
+	})
+}
+
+func TestWrapFilePathCannotBeUsed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("does not double-wrap errFilePathCannotBeUsed", func(t *testing.T) {
+		t.Parallel()
+
+		got := wrapFilePathCannotBeUsed(errFilePathCannotBeUsed)
+		if !errors.Is(got, errFilePathCannotBeUsed) {
+			t.Errorf("errors.Is(%v, errFilePathCannotBeUsed) = false, want true", got)
+		}
+
+		if count := strings.Count(got.Error(), errFilePathCannotBeUsed.Error()); count != 1 {
+			t.Errorf("expected errFilePathCannotBeUsed message once, found %d in %q", count, got.Error())
+		}
+	})
+
+	t.Run("wraps underlying OS error", func(t *testing.T) {
+		t.Parallel()
+
+		got := wrapFilePathCannotBeUsed(syscall.EACCES)
+		if !errors.Is(got, errFilePathCannotBeUsed) {
+			t.Errorf("errors.Is(%v, errFilePathCannotBeUsed) = false, want true", got)
+		}
+
+		if !errors.Is(got, syscall.EACCES) {
+			t.Errorf("errors.Is(%v, syscall.EACCES) = false, want true", got)
+		}
+
+		want := errFilePathCannotBeUsed.Error() + ": " + syscall.EACCES.Error()
+		if got.Error() != want {
+			t.Errorf("wrapFilePathCannotBeUsed(EACCES) = %q, want %q", got.Error(), want)
+		}
+	})
+}
+
+func TestSendRequest_422BodyTruncated(t *testing.T) {
+	t.Parallel()
+
+	longBody := strings.Repeat("a", maxErrorBodyLength+50)
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+
+		_, err := w.Write([]byte(longBody))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	cfg := DefaultConfig()
+	cfg.ServerURL = ts.URL
+
+	h, err := NewWastebinClient(cfg)
+	if err != nil {
+		t.Fatalf("NewWastebinClient: %v", err)
 	}
 
-	if !errors.Is(err, errFilePathCannotBeUsed) {
-		t.Errorf("expected errFilePathCannotBeUsed, got: %v", err)
+	_, err = h.sendRequest(t.Context(), []byte(`{"text":"test"}`))
+	if err == nil {
+		t.Fatal("expected HTTP 422 error, got nil")
+	}
+
+	if !errors.Is(err, errServerValidation) {
+		t.Errorf("expected errServerValidation, got: %v", err)
+	}
+
+	wantBody := longBody[:maxErrorBodyLength] + "..."
+
+	httpErr, ok := errors.AsType[*HTTPError](err)
+	if !ok {
+		t.Fatalf("expected *HTTPError, got %T: %v", err, err)
+	}
+
+	if httpErr.StatusCode != http.StatusUnprocessableEntity {
+		t.Errorf("StatusCode = %d, want %d", httpErr.StatusCode, http.StatusUnprocessableEntity)
+	}
+
+	if httpErr.Body != wantBody {
+		t.Errorf("HTTPError.Body = %q (len %d), want %q (len %d)", httpErr.Body, len(httpErr.Body), wantBody, len(wantBody))
+	}
+
+	wantMsg := errServerValidation.Error() + ": " + wantBody
+	if err.Error() != wantMsg {
+		t.Errorf("err.Error() = %q, want %q", err.Error(), wantMsg)
 	}
 }
 

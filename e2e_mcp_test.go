@@ -58,25 +58,35 @@ func TestBasicPaste(t *testing.T) {
 	req, err := http.NewRequestWithContext(httpCtx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		fatalOrWarn(t, "create raw URL request: %v", err)
+
+		return
 	}
 
 	httpResp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		fatalOrWarn(t, "GET raw URL failed: %v", err)
+
+		return
 	}
 	defer httpResp.Body.Close()
 
 	if httpResp.StatusCode != http.StatusOK {
 		fatalOrWarn(t, "raw URL status = %d, want %d", httpResp.StatusCode, http.StatusOK)
+
+		return
 	}
 
 	body, err := io.ReadAll(httpResp.Body)
 	if err != nil {
 		fatalOrWarn(t, "read raw response body: %v", err)
+
+		return
 	}
 
 	if !strings.Contains(string(body), "Hello, World!") {
 		fatalOrWarn(t, "raw content does not contain expected text: got %q", string(body))
+
+		return
 	}
 
 	t.Logf("raw content verified successfully (status %d, %d bytes)", httpResp.StatusCode, len(body))
