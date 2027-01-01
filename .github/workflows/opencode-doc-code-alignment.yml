@@ -55,7 +55,7 @@ jobs:
       - name: Install Go skills for OpenCode
         env:
           # renovate: datasource=git-refs depName=samber/cc-skills-golang packageName=https://github.com/samber/cc-skills-golang currentValue=main
-          CC_SKILLS_GOLANG_SHA: 545e9d9aaf00df6a5ac8ff6c7bb3f977a6621bbf
+          CC_SKILLS_GOLANG_SHA: 1b7e24ca9d0f8eca70064ebb4ce81d5b0dfbb0b0
         run: |
           mkdir -p "$HOME/.agents/skills"
           git init "$HOME/.agents/skills/cc-skills-golang"
